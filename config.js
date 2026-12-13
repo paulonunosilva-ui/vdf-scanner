@@ -28,7 +28,7 @@ window.CONFIG = {
 
   // Endereço do servidor (Google Apps Script publicado como aplicação web).
   // Deixe vazio ("") para usar os dados de demonstração.
-  servidor: "",
+  servidor: "https://script.google.com/macros/s/AKfycbz_I35gieCsxlDdSspYZ36zFYig0fhCn0DGBWl3kcBkQkuoQpXyHU1lzLAGrFvjMU7QLQ/exec",
 
   // Cores. "tema" escolhe uma das paletas abaixo; pode também
   // escrever as cores diretamente em "cores" (tem prioridade).
