@@ -435,9 +435,20 @@
       lote.faturas.forEach((f) => { if (f.nif && !f.fornecedor && r.nomes[f.nif]) f.fornecedor = r.nomes[f.nif]; });
     }
 
-    // 3) faturas sem NIF: perguntar o fornecedor
-    for (const f of lote.faturas) {
+    // 3) sem QR nem NIF: pode não ser uma fatura. Por omissão, não segue.
+    //    Se a pessoa disser que é (fatura escrita à mão), pergunta o fornecedor.
+    for (const f of [...lote.faturas]) {
       if (f.nif || f.fornecedor) continue;
+      if (!f.confirmadaFatura) {
+        const e = await perguntarSeFatura(f);
+        if (e === "tirar") {
+          lote.faturas = lote.faturas.filter((x) => x.id !== f.id);
+          await gravarLote();
+          if (!lote.faturas.length) return mostrar("inicio");
+          continue;
+        }
+        f.confirmadaFatura = true;
+      }
       const resp = await perguntarFornecedor(f);
       if (!resp) return;
       Object.assign(f, resp, { manual: true });
@@ -493,6 +504,25 @@
     const u = URL.createObjectURL(f.paginas[0].blob);
     setTimeout(() => URL.revokeObjectURL(u), 60000);
     return `<div class="miniatura pequena"><img src="${u}" alt="Fatura"></div>`;
+  }
+
+  function perguntarSeFatura(f) {
+    document.body.classList.add("alarme-repetida");
+    if (navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
+    return new Promise((resolve) => {
+      ecra.innerHTML = `
+        <div class="alarme-banner" role="alert">
+          <strong>ISTO NÃO PARECE UMA FATURA</strong>
+          <span>Não encontrei o código QR nem o NIF do fornecedor.</span>
+          <span>Fotos que não são faturas não são enviadas.</span>
+        </div>
+        ${miniaturaDe(f)}
+        <button type="button" class="botao" id="nf-tirar">Tirar esta foto</button>
+        <p class="nota-lote">Se a foto saiu tremida, tire-a e fotografe outra vez a fatura.</p>
+        <button type="button" class="botao secundario" id="nf-fatura">É uma fatura (escrita à mão)</button>`;
+      $("#nf-tirar").addEventListener("click", () => { document.body.classList.remove("alarme-repetida"); resolve("tirar"); });
+      $("#nf-fatura").addEventListener("click", () => { document.body.classList.remove("alarme-repetida"); resolve("fatura"); });
+    });
   }
 
   async function perguntarFornecedor(f) {
