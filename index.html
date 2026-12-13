@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>VDF Scanner</title>
+  <meta name="theme-color" content="#1F3A5F">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icones/icone-192.png">
+  <link rel="apple-touch-icon" href="icones/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="VDF Scanner">
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <div class="logo" id="logo" aria-hidden="true"></div>
+      <div class="marca-texto">
+        <h1 id="nome-gabinete">VDF Contabilidade &amp; Fiscalidade</h1>
+        <p class="by">by PNS Technology</p>
+      </div>
+    </div>
+    <div class="barra-firma" id="barra-firma" hidden>
+      <div class="barra-firma-texto">
+        <strong id="firma-nome"></strong>
+        <span>NIF <span id="firma-nif"></span></span>
+      </div>
+      <button type="button" class="botao-trocar" id="botao-trocar">Trocar de firma</button>
+    </div>
+  </header>
+
+  <main id="ecra" class="ecra" tabindex="-1"></main>
+
+  <footer class="rodape">© PNS Technology</footer>
+
+  <script src="config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/desenhos.js"></script>
+  <script src="js/visao.js"></script>
+  <script src="js/camara.js"></script>
+  <script src="js/armazem.js"></script>
+  <script src="js/leitura.js"></script>
+  <script src="js/pdf.js"></script>
+  <script src="vendor/jsQR.js" defer></script>
+  <script src="vendor/jspdf.umd.min.js" defer></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

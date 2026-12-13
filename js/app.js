@@ -1,0 +1,906 @@
+/* =====================================================================
+   VDF Scanner — aplicação (entrada, firmas, ecrã inicial, guia, lote e envio)
+   ===================================================================== */
+(function () {
+  "use strict";
+
+  const C = window.CONFIG;
+  const API = window.API;
+  const $ = (s) => document.querySelector(s);
+  const ecra = $("#ecra");
+
+  const HORAS_PIN = 8;
+  const MAX_RECENTES = 5;
+
+  const estado = {
+    codigo: null,
+    tipo: null,        // "cliente" | "colaborador"
+    nome: null,
+    firmas: [],
+    firma: null,       // firma escolhida (só em memória: nunca é lembrada)
+    token: null,       // sessão do colaborador (depois do PIN)
+    lote: null,        // faturas desta firma ainda por enviar (guardadas no telemóvel)
+    modoPagina: "nova",
+    analises: new Map(),
+    semRede: false
+  };
+  const MAX_FATURAS = 30;
+
+  // ---------- Utilitários ----------
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const semAcentos = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const formataNif = (n) => String(n).replace(/(\d{3})(\d{3})(\d{3})/, "$1 $2 $3");
+  // localStorage, com memória de recurso (há navegadores e páginas embutidas onde não existe)
+  const MEMORIA = {};
+  const guardar = (k, v) => { MEMORIA[k] = JSON.stringify(v); try { localStorage.setItem(k, MEMORIA[k]); } catch (e) {} };
+  const ler = (k) => { let t = null; try { t = localStorage.getItem(k); } catch (e) {} if (t == null) t = MEMORIA[k]; try { return t == null ? null : JSON.parse(t); } catch (e) { return null; } };
+  const apagar = (k) => { delete MEMORIA[k]; try { localStorage.removeItem(k); } catch (e) {} };
+
+  const ICONES = {
+    camara: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="4"/></svg>`,
+    cadeado: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>`,
+    aviso: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6" fill="currentColor"/></svg>`,
+    ligacao: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>`
+  };
+
+  // ---------- Cores e marca ----------
+  function cores() {
+    const tema = new URLSearchParams(location.search).get("tema") || C.tema;
+    return Object.assign({}, C.temas.azul, C.temas[tema] || {}, C.cores || {});
+  }
+  function aplicarMarca() {
+    const k = cores();
+    const r = document.documentElement.style;
+    r.setProperty("--primaria", k.primaria);
+    r.setProperty("--primaria-escura", k.primariaEscura);
+    r.setProperty("--destaque", k.destaque);
+    r.setProperty("--fundo", k.fundo);
+    r.setProperty("--superficie", k.superficie);
+    r.setProperty("--texto", k.texto);
+    r.setProperty("--suave", k.suave);
+    r.setProperty("--linha", k.linha);
+    document.querySelector('meta[name="theme-color"]').setAttribute("content", k.primaria);
+    $("#nome-gabinete").textContent = C.nomeGabinete;
+    document.title = C.nomeApp;
+    const logo = $("#logo");
+    logo.innerHTML = C.logotipo ? `<img src="${esc(C.logotipo)}" alt="">` : esc(C.nomeCurto);
+  }
+
+  // ---------- Barra da firma ----------
+  function mostrarBarraFirma() {
+    const barra = $("#barra-firma");
+    if (!estado.firma) { barra.hidden = true; return; }
+    $("#firma-nome").textContent = estado.firma.nome;
+    $("#firma-nif").textContent = formataNif(estado.firma.nif);
+    $("#botao-trocar").hidden = estado.firmas.length < 2;
+    barra.hidden = false;
+  }
+  $("#botao-trocar").addEventListener("click", () => { estado.firma = null; ir("firmas"); });
+
+  // ---------- Navegação (o botão "voltar" do telemóvel funciona) ----------
+  const ECRAS = {};
+  function ir(nome, substituir) {
+    const st = { ecra: nome };
+    if (substituir) history.replaceState(st, ""); else history.pushState(st, "");
+    mostrar(nome);
+  }
+  function mostrar(nome) {
+    // Sem firma escolhida não se pode estar nos ecrãs que precisam dela
+    if (["inicio", "digitalizar", "lote", "preparar", "resumo", "envio", "enviado"].includes(nome) && (!estado.firma || !estado.lote)) nome = "firmas";
+    if (nome !== "digitalizar" && window.Camara) window.Camara.fechar();
+    mostrarBarraFirma();
+    ECRAS[nome]();
+    window.scrollTo(0, 0);
+    ecra.focus({ preventScroll: true });
+  }
+  window.addEventListener("popstate", (e) => {
+    const nome = e.state && e.state.ecra;
+    if (!nome || !ECRAS[nome] || ["pin", "carregar", "preparar", "envio"].includes(nome)) return;
+    if (nome === "firmas") estado.firma = null;
+    mostrar(nome);
+  });
+
+  // ---------- Ecrãs simples ----------
+  function ecraCarregar(texto) {
+    ecra.innerHTML = `<div class="carregar"><div class="roda"></div><p>${esc(texto || "A abrir…")}</p></div>`;
+  }
+  ECRAS.carregar = () => ecraCarregar();
+
+  function ecraAviso({ icone, titulo, texto, erro, contactos, botao }) {
+    ecra.innerHTML = `
+      <div class="aviso ${erro ? "erro" : ""}">
+        <span class="icone-grande" style="color:${erro ? "var(--erro)" : "var(--primaria)"}">${ICONES[icone || "aviso"]}</span>
+        <h2>${esc(titulo)}</h2>
+        ${texto ? `<p>${esc(texto)}</p>` : ""}
+        ${contactos ? blocoContactos(false) : ""}
+      </div>
+      ${botao ? `<div style="margin-top:22px"><button class="botao" id="botao-aviso">${esc(botao.texto)}</button></div>` : ""}`;
+    if (botao) $("#botao-aviso").addEventListener("click", botao.acao);
+  }
+
+  function avisoNoEcra(texto) {
+    const d = document.createElement("div");
+    d.className = "pendente"; d.setAttribute("role", "alert"); d.textContent = texto;
+    ecra.prepend(d);
+  }
+
+  function blocoContactos(comTitulo) {
+    const tel = C.telefone.replace(/\s+/g, "");
+    return `<div class="contactos">
+      ${comTitulo ? `<h3>Contactos ${esc(C.nomeCurto)}</h3>` : ""}
+      <div><a href="tel:${esc(tel)}">${esc(C.telefone)}</a></div>
+      <div><a href="mailto:${esc(C.email)}">${esc(C.email)}</a></div>
+    </div>`;
+  }
+
+  // ---------- PIN (colaboradores) ----------
+  ECRAS.pin = function () {
+    let pin = "";
+    ecra.innerHTML = `
+      <div class="centro">
+        <span class="icone-grande" style="color:var(--primaria);width:56px;height:56px;display:block;margin:0 auto 8px">${ICONES.cadeado}</span>
+        <h2>Olá, ${esc(estado.nome)}.<br>Escreva o seu PIN</h2>
+      </div>
+      <div class="pin-pontos" aria-live="polite">${"<i></i>".repeat(4)}</div>
+      <p class="mensagem-erro" id="erro-pin" role="alert"></p>
+      <div class="teclado">
+        ${[1,2,3,4,5,6,7,8,9].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}
+        <span></span><button type="button" data-n="0">0</button>
+        <button type="button" class="apagar" data-apagar aria-label="Apagar">Apagar</button>
+      </div>`;
+    const pontos = [...ecra.querySelectorAll(".pin-pontos i")];
+    const erro = $("#erro-pin");
+    const desenhar = () => pontos.forEach((p, i) => p.classList.toggle("cheio", i < pin.length));
+    let ocupado = false;
+
+    ecra.querySelector(".teclado").addEventListener("click", async (e) => {
+      const b = e.target.closest("button");
+      if (!b || ocupado) return;
+      if (b.hasAttribute("data-apagar")) { pin = pin.slice(0, -1); desenhar(); return; }
+      if (pin.length >= 4) return;
+      pin += b.dataset.n;
+      erro.textContent = "";
+      desenhar();
+      if (pin.length < 4) return;
+
+      ocupado = true;
+      erro.textContent = "A verificar…";
+      try {
+        const r = await API.entrarComPin(estado.codigo, pin);
+        if (r.ok) {
+          guardar("vdf_sessao_" + estado.codigo, { token: r.token, expira: Date.now() + HORAS_PIN * 3600e3 });
+          estado.token = r.token;
+          entrou(r.firmas);
+          return;
+        }
+        if (r.erro === "desativado") return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+        erro.textContent = r.erro === "bloqueado" ? "Demasiadas tentativas. Tente mais tarde." : "PIN errado. Tente outra vez.";
+      } catch (ex) {
+        erro.textContent = "Sem internet. Tente outra vez.";
+      }
+      pin = ""; desenhar(); ocupado = false;
+    });
+  };
+
+  // ---------- Escolha da firma ----------
+  ECRAS.firmas = function () {
+    estado.firma = null;
+    mostrarBarraFirma();
+    if (estado.tipo === "colaborador") return firmasColaborador();
+
+    ecra.innerHTML = `
+      <h2>Escolha a firma</h2>
+      <div class="lista-firmas">
+        ${estado.firmas.map((f, i) => teclaFirma(f, i)).join("")}
+      </div>`;
+    ligarTeclasFirma(estado.firmas);
+    marcarPendentes();
+  };
+
+  function teclaFirma(f, i) {
+    return `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(f.nome)}</strong><span>NIF ${esc(formataNif(f.nif))}</span></button>`;
+  }
+  function ligarTeclasFirma(lista) {
+    ecra.querySelectorAll(".tecla-firma").forEach((b) =>
+      b.addEventListener("click", () => escolherFirma(lista[+b.dataset.i])));
+  }
+
+  function firmasColaborador() {
+    const chave = "vdf_recentes_" + estado.codigo;
+    const nifsRecentes = ler(chave) || [];
+    const recentes = nifsRecentes.map((n) => estado.firmas.find((f) => f.nif === n)).filter(Boolean);
+
+    ecra.innerHTML = `
+      <h2>Escolha a firma</h2>
+      <input type="search" class="pesquisa" id="pesquisa" placeholder="Nome ou NIF da firma"
+             autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Pesquisar firma por nome ou NIF">
+      <div id="resultado"></div>`;
+    const caixa = $("#pesquisa");
+    const res = $("#resultado");
+
+    function desenhar() {
+      const q = semAcentos(caixa.value.trim());
+      const qDigitos = q.replace(/\s/g, "");
+      let lista, titulo;
+      if (!q) {
+        if (estado.firmas.length <= 8) { lista = estado.firmas; titulo = "As suas firmas"; }
+        else { lista = recentes; titulo = "Usadas recentemente"; }
+      } else {
+        lista = estado.firmas.filter((f) => semAcentos(f.nome).includes(q) || (/^\d+$/.test(qDigitos) && f.nif.includes(qDigitos))).slice(0, 30);
+        titulo = lista.length ? "Resultados" : "";
+      }
+      res.innerHTML = `
+        ${titulo ? `<p class="subtitulo">${titulo}</p>` : ""}
+        ${lista.length ? `<div class="lista-firmas">${lista.map((f, i) => teclaFirma(f, i)).join("")}</div>`
+          : `<p class="vazio" style="margin-top:20px">${q ? "Nenhuma firma encontrada." : "Escreva o nome ou o NIF da firma."}</p>`}`;
+      ligarTeclasFirma(lista);
+      marcarPendentes();
+    }
+    caixa.addEventListener("input", desenhar);
+    desenhar();
+  }
+
+  async function escolherFirma(f) {
+    estado.firma = f;
+    await carregarLote();
+    if (estado.tipo === "colaborador") {
+      const chave = "vdf_recentes_" + estado.codigo;
+      const r = (ler(chave) || []).filter((n) => n !== f.nif);
+      r.unshift(f.nif);
+      guardar(chave, r.slice(0, MAX_RECENTES));
+    }
+    ir("inicio");
+  }
+
+  // ---------- Ecrã inicial ----------
+  ECRAS.inicio = function () {
+    // Começa já a carregar a deteção do papel (OpenCV, ~10 MB), para a câmara abrir pronta
+    setTimeout(() => { try { Visao.iniciar().catch(() => {}); } catch (e) {} }, 300);
+    ecra.innerHTML = `
+      <button type="button" class="botao botao-principal" id="digitalizar">
+        ${ICONES.camara}
+        <span>Digitalizar fatura</span>
+      </button>
+      <p class="frase">${esc(C.fraseInicial)}</p>
+      <button type="button" class="botao secundario botao-medio" id="como-usar">Como usar</button>
+      ${API.modoDemo ? `<p class="demo">Modo de demonstração — ainda sem ligação ao servidor.</p>` : ""}`;
+    $("#digitalizar").addEventListener("click", () => novaFatura());
+    $("#como-usar").addEventListener("click", () => ir("comoUsar"));
+    const n = estado.lote ? estado.lote.faturas.length : 0;
+    if (n) {
+      const aviso = document.createElement("div");
+      aviso.className = "pendente";
+      aviso.innerHTML = `<p><strong>${contagem(estado.lote)}</strong> guardadas neste telemóvel, ainda por enviar.</p>
+        <button type="button" class="botao" id="continuar-lote">Ver e enviar</button>`;
+      ecra.prepend(aviso);
+      $("#continuar-lote").addEventListener("click", () => ir("lote"));
+    }
+  };
+
+  // =====================================================================
+  //   LOTE DE FATURAS
+  // =====================================================================
+  const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+  function contagem(lote) {
+    const nf = lote.faturas.length;
+    const np = lote.faturas.reduce((s, f) => s + f.paginas.length, 0);
+    return `${plural(nf, "fatura", "faturas")} — ${plural(np, "página", "páginas")}`;
+  }
+  const novoId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2));
+  const dataPT = (d) => (d ? d.split("-").reverse().join("/") : "");
+  const sessao = () => ({ codigo: estado.codigo, token: estado.token });
+
+  async function carregarLote() {
+    const id = Armazem.idLote(estado.codigo, estado.firma.nif);
+    let lote = null;
+    try { lote = await Armazem.ler(id); } catch (e) { console.warn(e); }
+    estado.lote = lote || { id, codigo: estado.codigo, firma: { nome: estado.firma.nome, nif: estado.firma.nif }, faturas: [], criado: Date.now() };
+    estado.analises = new Map();
+    // continuar a identificação das faturas que ficaram por ler
+    estado.lote.faturas.forEach((f) => { if (!f.nif && !f.manual) analisar(f); });
+  }
+
+  async function gravarLote() {
+    try { await Armazem.gravar(estado.lote); }
+    catch (e) {
+      console.error(e);
+      avisoNoEcra("O telemóvel está sem espaço para guardar mais fotos. Envie as faturas que já tem.");
+    }
+  }
+
+  async function marcarPendentes() {
+    let lotes = [];
+    try { lotes = await Armazem.todos(); } catch (e) { return; }
+    ecra.querySelectorAll(".tecla-firma").forEach((b) => {
+      const nif = (b.querySelector("span").textContent.match(/\d[\d ]+/) || [""])[0].replace(/\s/g, "");
+      const l = lotes.find((x) => x.codigo === estado.codigo && x.firma.nif === nif && x.faturas.length);
+      if (l && !b.querySelector(".por-enviar")) b.insertAdjacentHTML("beforeend", `<em class="por-enviar">${plural(l.faturas.length, "fatura", "faturas")} por enviar</em>`);
+    });
+  }
+
+  function novaFatura() {
+    if (estado.lote.faturas.length >= MAX_FATURAS) return ir("lote");
+    estado.modoPagina = "nova";
+    ir("digitalizar");
+  }
+
+  // Identificar o fornecedor em segundo plano (QR; se não houver, OCR)
+  function analisar(f) {
+    const p = Leitura.identificar(f.paginas, estado.firma.nif).then(async (r) => {
+      if (r && (!f.nif || r.origem === "qr")) {
+        Object.assign(f, { nif: r.nif, origem: r.origem, numero: r.numero, data: r.data, total: r.total, adquirente: r.adquirente });
+        if (estado.lote && estado.lote.faturas.includes(f)) await gravarLote();
+      }
+      return r;
+    }).catch((e) => { console.warn(e); return null; });
+    estado.analises.set(f.id, p);
+    return p;
+  }
+
+  // ---------- Digitalizar (câmara) ----------
+  ECRAS.digitalizar = function () {
+    ecra.innerHTML = "";
+    window.Camara.abrir({
+      firma: estado.firma,
+      aoCancelar: () => history.back(),
+      aoTerminar: async (pagina) => {
+        window.__ultimaPagina = { largura: pagina.largura, altura: pagina.altura, kb: pagina.kb, tipo: pagina.tipo, partes: pagina.partes };
+        ecraCarregar("A guardar…");
+        await adicionarPagina(pagina);
+        ir("lote", true);
+      }
+    });
+  };
+
+  async function adicionarPagina(pagina) {
+    const lote = estado.lote;
+    const pg = { blob: pagina.blob, largura: pagina.largura, altura: pagina.altura, tipo: pagina.tipo, kb: pagina.kb };
+    let f;
+    if (estado.modoPagina === "mais" && lote.faturas.length) {
+      f = lote.faturas[lote.faturas.length - 1];
+      f.paginas.push(pg);
+    } else {
+      f = { id: novoId(), criada: Date.now(), paginas: [pg] };
+      lote.faturas.push(f);
+    }
+    await gravarLote();
+    // o QR pode estar na página nova (muitas vezes está na última)
+    if (f.origem !== "qr" && !f.manual) analisar(f);
+  }
+
+  // ---------- Ecrã do lote: Mais uma página / Outra fatura / Enviar tudo ----------
+  ECRAS.lote = function () {
+    const lote = estado.lote;
+    if (!lote || !lote.faturas.length) return mostrar("inicio");
+    const f = lote.faturas[lote.faturas.length - 1];
+    const p = f.paginas[f.paginas.length - 1];
+    if (estado.urlMini) URL.revokeObjectURL(estado.urlMini);
+    estado.urlMini = URL.createObjectURL(p.blob);
+    const cheio = lote.faturas.length >= MAX_FATURAS;
+    ecra.innerHTML = `
+      <p class="contador" id="contador">${contagem(lote)}</p>
+      <div class="miniatura"><img src="${estado.urlMini}" alt="Última página digitalizada"></div>
+      <p class="pagina-info">Fatura ${lote.faturas.length} · página ${f.paginas.length}</p>
+      <div class="teclas-lote">
+        <button type="button" class="botao secundario" id="mais-pagina">Mais uma página<small>desta fatura</small></button>
+        <button type="button" class="botao secundario" id="outra-fatura" ${cheio ? "disabled" : ""}>Outra fatura</button>
+        ${cheio ? `<p class="nota-lote">Chegou ao máximo de ${MAX_FATURAS} faturas. Envie estas primeiro.</p>` : ""}
+        <button type="button" class="botao botao-enviar" id="enviar-tudo">Enviar tudo</button>
+      </div>
+      <button type="button" class="ligacao" id="tirar-pagina">Apagar a última página</button>`;
+    $("#mais-pagina").addEventListener("click", () => { estado.modoPagina = "mais"; ir("digitalizar"); });
+    $("#outra-fatura").addEventListener("click", () => novaFatura());
+    $("#enviar-tudo").addEventListener("click", () => ir("preparar"));
+    $("#tirar-pagina").addEventListener("click", async () => {
+      const b = $("#tirar-pagina");
+      if (!b.dataset.confirmar) {
+        b.dataset.confirmar = "1"; b.textContent = "Toque outra vez para apagar a última página";
+        setTimeout(() => { if (b.isConnected) { delete b.dataset.confirmar; b.textContent = "Apagar a última página"; } }, 4000);
+        return;
+      }
+      f.paginas.pop();
+      if (!f.paginas.length) lote.faturas.pop();
+      else if (f.origem === "qr" && f.paginaQR >= f.paginas.length) { delete f.nif; delete f.origem; analisar(f); }
+      await gravarLote();
+      mostrar(lote.faturas.length ? "lote" : "inicio");
+    });
+  };
+
+  // ---------- Preparar o envio: ler, perguntar, verificar ----------
+  ECRAS.preparar = function () { preparar().catch((e) => { console.error(e); erroEnvio("rede"); }); };
+
+  function carregarCom(texto) { ecraCarregar(texto); }
+
+  async function preparar() {
+    const lote = estado.lote;
+    if (!lote.faturas.length) return mostrar("inicio");
+
+    // 1) esperar pela leitura dos QR / OCR
+    let feitas = 0;
+    const total = lote.faturas.length;
+    carregarCom(`A ler as faturas… (0 de ${total})`);
+    await Promise.all(lote.faturas.map((f) => {
+      const p = (f.nif || f.manual) ? Promise.resolve() : (estado.analises.get(f.id) || analisar(f));
+      return p.then(() => { feitas++; if (document.querySelector(".carregar p")) carregarCom(`A ler as faturas… (${feitas} de ${total})`); });
+    }));
+
+    if (!navigator.onLine) return erroEnvio("rede");
+
+    // 2) nomes dos fornecedores (folha "Fornecedores")
+    const semNome = [...new Set(lote.faturas.filter((f) => f.nif && !f.fornecedor).map((f) => f.nif))];
+    if (semNome.length) {
+      const r = await API.nomesFornecedores(Object.assign(sessao(), { nifs: semNome }));
+      if (!r.ok) return erroEnvio(r.erro);
+      lote.faturas.forEach((f) => { if (f.nif && !f.fornecedor && r.nomes[f.nif]) f.fornecedor = r.nomes[f.nif]; });
+    }
+
+    // 3) faturas sem NIF: perguntar o fornecedor
+    for (const f of lote.faturas) {
+      if (f.nif || f.fornecedor) continue;
+      const resp = await perguntarFornecedor(f);
+      if (!resp) return;
+      Object.assign(f, resp, { manual: true });
+      await gravarLote();
+    }
+
+    // 4) NIF novo: perguntar o nome uma vez e gravar na folha "Fornecedores"
+    const novos = [...new Set(lote.faturas.filter((f) => f.nif && !f.fornecedor).map((f) => f.nif))];
+    for (const nif of novos) {
+      const f = lote.faturas.find((x) => x.nif === nif);
+      const nome = await perguntarNome(f);
+      if (!nome) return;
+      const r = await API.gravarFornecedor(Object.assign(sessao(), { nif, nome }));
+      if (!r.ok) return erroEnvio(r.erro);
+      lote.faturas.forEach((x) => { if (x.nif === nif) x.fornecedor = nome; });
+      await gravarLote();
+    }
+
+    // 5) verificações
+    carregarCom("A verificar…");
+    const firmaNif = estado.firma.nif;
+    lote.faturas.forEach((f) => { f.avisos = []; });
+    const vistas = new Map();
+    for (const f of lote.faturas) {
+      if (f.adquirente && f.adquirente !== firmaNif) {
+        f.avisos.push(f.adquirente === Leitura.CONSUMIDOR_FINAL
+          ? { tipo: "outraFirma", texto: "Esta fatura não tem o NIF da firma (consumidor final). Enviar na mesma?" }
+          : { tipo: "outraFirma", texto: `Esta fatura parece ser de outra firma (NIF ${formataNif(f.adquirente)}). Enviar na mesma?` });
+      }
+      if (f.nif && f.numero) {
+        const k = f.nif + "|" + f.numero;
+        if (vistas.has(k)) f.avisos.push({ tipo: "duplicadaLote", texto: "Esta fatura está duas vezes neste lote." });
+        else vistas.set(k, f);
+      }
+    }
+    const paraVer = lote.faturas.filter((f) => f.nif && f.numero).map((f) => ({ nif: f.nif, numero: f.numero }));
+    if (paraVer.length) {
+      const r = await API.verificarRepetidas(Object.assign(sessao(), { nifFirma: firmaNif, faturas: paraVer }));
+      if (!r.ok) return erroEnvio(r.erro);
+      for (const rep of r.repetidas) {
+        lote.faturas.filter((f) => f.nif === rep.nif && f.numero === rep.numero)
+          .forEach((f) => f.avisos.push({ tipo: "repetida", texto: `Esta fatura já foi enviada em ${dataPT(rep.enviada)}.` }));
+      }
+    }
+    await gravarLote();
+    ir("resumo", true);
+  }
+
+  // Mostra uma pergunta e espera pela resposta
+  function miniaturaDe(f) {
+    const u = URL.createObjectURL(f.paginas[0].blob);
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+    return `<div class="miniatura pequena"><img src="${u}" alt="Fatura"></div>`;
+  }
+
+  async function perguntarFornecedor(f) {
+    let usados = [];
+    try { const r = await API.fornecedores(Object.assign(sessao(), { nifFirma: estado.firma.nif })); if (r.ok) usados = r.usados; } catch (e) {}
+    // juntar os fornecedores deste lote que já têm nome
+    estado.lote.faturas.forEach((x) => { if (x.fornecedor && !usados.some((u) => u.nome === x.fornecedor)) usados.push({ nif: x.nif || "", nome: x.fornecedor }); });
+    usados.sort((a, b) => a.nome.localeCompare(b.nome, "pt"));
+    return new Promise((resolve) => {
+      ecra.innerHTML = `
+        <h2>De que fornecedor é esta fatura?</h2>
+        ${miniaturaDe(f)}
+        <div class="lista-firmas">
+          ${usados.map((u, i) => `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(u.nome)}</strong>${u.nif ? `<span>NIF ${formataNif(u.nif)}</span>` : ""}</button>`).join("")}
+          <button type="button" class="tecla-firma outro" data-outro><strong>Outro</strong><span>Escrever o nome</span></button>
+        </div>`;
+      ecra.querySelectorAll("[data-i]").forEach((b) => b.addEventListener("click", () => {
+        const u = usados[+b.dataset.i];
+        resolve({ nif: u.nif || "", fornecedor: u.nome });
+      }));
+      ecra.querySelector("[data-outro]").addEventListener("click", () => {
+        ecra.innerHTML = `
+          <h2>Qual é o fornecedor?</h2>
+          ${miniaturaDe(f)}
+          <label class="rotulo" for="nome-forn">Nome do fornecedor</label>
+          <input class="pesquisa" id="nome-forn" autocomplete="off" enterkeyhint="next">
+          <label class="rotulo" for="nif-forn">NIF do fornecedor (se souber)</label>
+          <input class="pesquisa" id="nif-forn" inputmode="numeric" maxlength="11" autocomplete="off" enterkeyhint="done">
+          <p class="mensagem-erro" id="erro-forn"></p>
+          <button type="button" class="botao" id="ok-forn">Continuar</button>`;
+        $("#nome-forn").focus();
+        $("#ok-forn").addEventListener("click", async () => {
+          const nome = $("#nome-forn").value.trim();
+          const nif = $("#nif-forn").value.replace(/\D/g, "");
+          if (nome.length < 2) return ($("#erro-forn").textContent = "Escreva o nome do fornecedor.");
+          if (nif && !Leitura.nifValido(nif)) return ($("#erro-forn").textContent = "Este NIF não é válido. Confirme ou deixe em branco.");
+          if (nif) { try { await API.gravarFornecedor(Object.assign(sessao(), { nif, nome })); } catch (e) {} }
+          resolve({ nif, fornecedor: nome });
+        });
+      });
+    });
+  }
+
+  function perguntarNome(f) {
+    return new Promise((resolve) => {
+      ecra.innerHTML = `
+        <h2>Fornecedor novo</h2>
+        <p>Qual é o nome do fornecedor com o NIF <strong>${formataNif(f.nif)}</strong>? Só pergunto desta vez.</p>
+        ${miniaturaDe(f)}
+        <label class="rotulo" for="nome-novo">Nome do fornecedor</label>
+        <input class="pesquisa" id="nome-novo" autocomplete="off" enterkeyhint="done">
+        <p class="mensagem-erro" id="erro-novo"></p>
+        <button type="button" class="botao" id="ok-novo">Continuar</button>`;
+      $("#ok-novo").addEventListener("click", () => {
+        const nome = $("#nome-novo").value.trim();
+        if (nome.length < 2) return ($("#erro-novo").textContent = "Escreva o nome do fornecedor.");
+        resolve(nome);
+      });
+    });
+  }
+
+  // ---------- Resumo ----------
+  ECRAS.resumo = function () {
+    const lote = estado.lote;
+    if (!lote.faturas.length) return mostrar("inicio");
+    const grupos = PDF.agrupar(lote.faturas);
+    const comAviso = lote.faturas.filter((f) => f.avisos && f.avisos.length);
+    const porDecidir = comAviso.filter((f) => f.decisao !== "enviar");
+    ecra.innerHTML = `
+      <h2>Resumo</h2>
+      <p class="contador">${contagem(lote)}</p>
+      <div class="grupos">
+        ${grupos.map((g) => `
+          <div class="grupo">
+            <strong>${esc(g.fornecedor)}</strong>
+            <span>${g.nif ? "NIF " + formataNif(g.nif) + " · " : ""}${plural(g.faturas.length, "fatura", "faturas")}</span>
+          </div>`).join("")}
+      </div>
+      ${comAviso.map((f) => `
+        <div class="aviso-fatura ${f.decisao === "enviar" ? "decidido" : ""}" data-id="${f.id}">
+          ${miniaturaDe(f)}
+          <div>
+            <p class="aviso-quem">${esc(f.fornecedor || "")}${f.numero ? " · " + esc(f.numero) : ""}</p>
+            ${f.avisos.map((a) => `<p class="aviso-texto">${esc(a.texto)}</p>`).join("")}
+            ${f.decisao === "enviar" ? `<p class="aviso-ok">✓ Vai seguir na mesma</p>` : `
+            <div class="cam-botoes-lado">
+              <button type="button" class="botao secundario" data-tirar="${f.id}">Tirar do lote</button>
+              <button type="button" class="botao secundario" data-enviar="${f.id}">Enviar na mesma</button>
+            </div>`}
+          </div>
+        </div>`).join("")}
+      ${porDecidir.length ? `<p class="nota-lote">Decida os avisos acima antes de enviar.</p>` : ""}
+      <button type="button" class="botao botao-enviar" id="enviar" ${porDecidir.length ? "disabled" : ""}>Enviar tudo</button>
+      <button type="button" class="botao secundario" id="voltar-lote">Voltar</button>`;
+    ecra.querySelectorAll("[data-tirar]").forEach((b) => b.addEventListener("click", async () => {
+      lote.faturas = lote.faturas.filter((f) => f.id !== b.dataset.tirar);
+      await gravarLote();
+      mostrar(lote.faturas.length ? "resumo" : "inicio");
+    }));
+    ecra.querySelectorAll("[data-enviar]").forEach((b) => b.addEventListener("click", async () => {
+      lote.faturas.find((f) => f.id === b.dataset.enviar).decisao = "enviar";
+      await gravarLote();
+      mostrar("resumo");
+    }));
+    $("#enviar").addEventListener("click", () => ir("envio", true));
+    $("#voltar-lote").addEventListener("click", () => ir("lote", true));
+  };
+
+  // ---------- Envio ----------
+  const paraBase64 = (blob) => new Promise((ok, falha) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1]);
+    r.onerror = () => falha(r.error);
+    r.readAsDataURL(blob);
+  });
+
+  ECRAS.envio = function () { enviar().catch((e) => { console.error(e); erroEnvio("rede"); }); };
+
+  async function enviar() {
+    const lote = estado.lote;
+    if (!navigator.onLine) return erroEnvio("rede");
+    carregarCom("A preparar os PDFs…");
+    const pdfs = await PDF.construir(estado.firma, lote.faturas, (a, b) => carregarCom(`A preparar os PDFs… (${a} de ${b} faturas)`));
+    const emails = PDF.dividirEmEmails(pdfs);
+    window.__ultimoEnvio = { emails: emails.map((e) => e.map((p) => ({ nome: p.nome, kb: Math.round(p.blob.size / 1024), nFaturas: p.nFaturas, paginas: p.paginas }))) };
+    for (let i = 0; i < emails.length; i++) {
+      carregarCom(emails.length > 1 ? `A enviar… e-mail ${i + 1} de ${emails.length}` : "A enviar…");
+      const anexos = [];
+      for (const p of emails[i]) {
+        anexos.push({ nome: p.nome, base64: await paraBase64(p.blob), fornecedor: p.fornecedor, nif: p.nif,
+          nFaturas: p.nFaturas, paginas: p.paginas, datas: p.datas, total: p.total, faturas: p.faturas });
+      }
+      const r = await API.enviar(Object.assign(sessao(), {
+        firma: { nome: estado.firma.nome, nif: estado.firma.nif },
+        parte: i + 1, totalPartes: emails.length, anexos
+      }));
+      if (!r.ok) return erroEnvio(r.erro, r.mensagem);
+      // este e-mail seguiu: estas faturas saem do telemóvel
+      const ids = new Set(emails[i].flatMap((p) => p.ids));
+      lote.faturas = lote.faturas.filter((f) => !ids.has(f.id));
+      await gravarLote();
+    }
+    await Armazem.apagar(lote.id);
+    estado.lote = { id: lote.id, codigo: estado.codigo, firma: lote.firma, faturas: [], criado: Date.now() };
+    estado.enviadas = pdfs.reduce((s, p) => s + p.nFaturas, 0);
+    ir("enviado", true);
+  }
+
+  function erroEnvio(erro, mensagem) {
+    if (erro === "acesso" || erro === "desativado") {
+      return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+    }
+    const n = estado.lote ? estado.lote.faturas.length : 0;
+    const semRede = erro === "rede";
+    window.__ultimoErroEnvio = erro;
+    ecraAviso({
+      icone: "aviso",
+      titulo: semRede ? "Sem internet — as faturas ficam guardadas e pode enviar mais tarde" : "Envio não concluído, tente mais tarde",
+      texto: `${plural(n, "fatura fica guardada", "faturas ficam guardadas")} neste telemóvel.`,
+      botao: { texto: "Voltar ao início", acao: () => ir("inicio", true) }
+    });
+  }
+
+  ECRAS.enviado = function () {
+    ecra.innerHTML = `
+      <div class="enviado">
+        <div class="visto">✓</div>
+        <h2>Enviado para a ${esc(C.nomeCurto)}</h2>
+        <p class="enviado-firma">${esc(estado.firma.nome)}</p>
+        <p>${plural(estado.enviadas || 0, "fatura enviada", "faturas enviadas")}, arrumadas por fornecedor.</p>
+      </div>
+      <button type="button" class="botao" id="mesma">Mesma firma, outras faturas</button>
+      ${estado.firmas.length > 1 ? `<button type="button" class="botao secundario" id="outra-firma">Outra firma</button>` : ""}`;
+    $("#mesma").addEventListener("click", () => ir("inicio", true));
+    const o = $("#outra-firma");
+    if (o) o.addEventListener("click", () => { estado.firma = null; ir("firmas", true); });
+  };
+
+  // Ganchos para os testes automáticos (só no modo de demonstração)
+  if (API.modoDemo) {
+    window.__vdfTeste = {
+      estado,
+      async adicionarFatura(blobs, extra) {
+        const f = Object.assign({ id: novoId(), criada: Date.now(), paginas: [] }, extra || {});
+        for (const b of blobs) {
+          const bmp = await createImageBitmap(b);
+          f.paginas.push({ blob: b, largura: bmp.width, altura: bmp.height, tipo: "fatura", kb: Math.round(b.size / 1024) });
+        }
+        estado.lote.faturas.push(f);
+        await gravarLote();
+      }
+    };
+  }
+
+  // ---------- Como usar ----------
+  const PASSOS = [
+    "Ponha a fatura numa mesa, com boa luz. Os talões ficam melhor em cima de uma superfície escura.",
+    "Carregue em Digitalizar fatura e aponte de cima. Quando o contorno ficar verde, a foto é tirada sozinha.",
+    "Veja se ficou bem. Se for preciso, arraste os cantos. Para faturas com várias folhas, carregue em Mais uma página. Para outra fatura, carregue em Outra fatura.",
+    "Carregue em Enviar tudo. Pronto, a VDF já recebeu, arrumado por fornecedor."
+  ].map((t) => t.replace(/\bVDF\b/g, C.nomeCurto));
+
+  ECRAS.comoUsar = function () {
+    const primeiraVez = !ler("vdf_guia_visto");
+    const k = cores();
+    ecra.innerHTML = `
+      <h2>Como usar</h2>
+      <ol class="passos">
+        ${PASSOS.map((t, i) => `
+          <li class="passo">
+            <div class="passo-desenho">${window.DESENHOS.svg(i, k)}</div>
+            <div class="passo-texto"><span class="passo-numero">${i + 1}</span><p>${esc(t)}</p></div>
+          </li>`).join("")}
+      </ol>
+      <div class="bloco-contactos">${blocoContactos(true)}</div>
+      <button type="button" class="botao secundario" id="guia-pdf">Descarregar guia em PDF</button>
+      <button type="button" class="botao" id="fechar-guia">${primeiraVez ? "Começar" : "Voltar"}</button>`;
+
+    $("#guia-pdf").addEventListener("click", descarregarGuia);
+    $("#fechar-guia").addEventListener("click", () => {
+      if (primeiraVez) { guardar("vdf_guia_visto", true); depoisDoGuia(); }
+      else history.back();
+    });
+  };
+
+  // ---------- Guia em PDF (A4, uma página) ----------
+  function svgParaPng(svg, largura) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const cv = document.createElement("canvas");
+        cv.width = largura; cv.height = Math.round(largura * 170 / 280);
+        const cx = cv.getContext("2d");
+        cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height);
+        cx.drawImage(img, 0, 0, cv.width, cv.height);
+        resolve(cv.toDataURL("image/png"));
+      };
+      img.onerror = reject;
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    });
+  }
+  function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+
+  async function descarregarGuia() {
+    const botao = $("#guia-pdf");
+    botao.disabled = true; botao.textContent = "A preparar…";
+    try {
+      const { jsPDF } = window.jspdf;
+      const k = cores();
+      const doc = new jsPDF({ unit: "mm", format: "a4" });
+      const W = 210, M = 16;
+
+      doc.setFillColor(...hexRgb(k.primaria));
+      doc.rect(0, 0, W, 30, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(18);
+      doc.text(C.nomeGabinete, M, 14);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+      doc.text("by PNS Technology", M, 20);
+      doc.setFontSize(13);
+      doc.text(`${C.nomeApp} — Como usar`, M, 26.5);
+
+      let y = 38;
+      const altImg = 40, largImg = altImg * 280 / 170;
+      for (let i = 0; i < PASSOS.length; i++) {
+        const png = await svgParaPng(window.DESENHOS.svg(i, k), 560);
+        doc.setDrawColor(...hexRgb(k.linha));
+        doc.roundedRect(M, y, W - 2 * M, altImg + 8, 3, 3, "S");
+        doc.addImage(png, "PNG", M + 4, y + 4, largImg, altImg);
+        const xT = M + 4 + largImg + 8;
+        doc.setFillColor(...hexRgb(k.primaria));
+        doc.circle(xT + 5, y + 11, 5, "F");
+        doc.setTextColor(255, 255, 255); doc.setFont("helvetica", "bold"); doc.setFontSize(13);
+        doc.text(String(i + 1), xT + 5, y + 13.3, { align: "center" });
+        doc.setTextColor(...hexRgb(k.texto)); doc.setFont("helvetica", "normal"); doc.setFontSize(13);
+        const linhas = doc.splitTextToSize(PASSOS[i], W - M - 4 - (xT + 14));
+        doc.text(linhas, xT + 14, y + 12, { lineHeightFactor: 1.35 });
+        y += altImg + 8 + 6;
+      }
+
+      doc.setFont("helvetica", "bold"); doc.setFontSize(13);
+      doc.text(`Contactos ${C.nomeCurto}`, M, y + 6);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(12);
+      doc.text(`Telefone: ${C.telefone}     E-mail: ${C.email}`, M, y + 13);
+
+      doc.setFontSize(9); doc.setTextColor(...hexRgb(k.suave));
+      doc.text("© PNS Technology", W / 2, 289, { align: "center" });
+
+      doc.save(`Guia ${C.nomeApp}.pdf`);
+    } catch (e) {
+      console.error(e);
+      avisoNoEcra("Não foi possível criar o PDF. Tente outra vez.");
+    }
+    botao.disabled = false; botao.textContent = "Descarregar guia em PDF";
+  }
+
+  // ---------- Arranque ----------
+  function lerCodigo() {
+    const p = new URLSearchParams(location.search);
+    const h = (location.hash || "").replace("#", "").trim().toUpperCase();
+    let c = (p.get("c") || (/^[A-Z0-9]{8}$/.test(h) ? h : "")).trim().toUpperCase();
+    if (c) guardar("vdf_codigo", c);
+    else c = ler("vdf_codigo") || "";   // aberto pelo ícone do ecrã principal (Android)
+    return /^[A-Z0-9]{8}$/.test(c) ? c : null;
+  }
+
+  function entrou(firmas) {
+    estado.firmas = firmas || [];
+    if (!estado.semRede) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
+    if (!estado.firmas.length) {
+      return ecraAviso({ titulo: "Ainda não tem firmas associadas", texto: `Contacte a ${C.nomeCurto}.`, contactos: true, erro: true });
+    }
+    if (!ler("vdf_guia_visto")) return ir("comoUsar", true);
+    depoisDoGuia(true);
+  }
+  async function depoisDoGuia(substituir) {
+    if (estado.firmas.length === 1) {
+      estado.firma = estado.firmas[0];
+      await carregarLote();
+      return ir("inicio", substituir);
+    }
+    ir("firmas", substituir);
+  }
+
+  // Modo de demonstração sem link: escolher a pessoa para experimentar
+  function ecraDemo() {
+    const pessoas = [
+      ["K7P2QX9M", "Maria Santos", "Cliente com 1 firma — entra logo"],
+      ["R4T8WN2C", "João Ferreira", "Cliente com 3 firmas — escolhe a firma"],
+      ["H9M3VK6P", "Ana Costa", "Colaboradora, todas as firmas — PIN 1234"],
+      ["L2Q7ZD5X", "Rui Lopes", "Colaborador, 3 firmas — PIN 4321"],
+      ["W6J8FT3R", "Sofia Pinto", "Colaboradora desativada"],
+      ["D3S5XB8J", "Carlos Mendes", "Cliente desativado"]
+    ];
+    ecra.innerHTML = `<h2>Demonstração</h2>
+      <p class="frase">Nada é enviado: as firmas são inventadas. Escolha quem quer ser:</p>
+      <div class="lista-firmas">${pessoas.map(([c, n, d]) =>
+        `<button type="button" class="botao secundario" data-c="${c}">${esc(n)}<small>${esc(d)}</small></button>`).join("")}</div>`;
+    ecra.querySelectorAll("[data-c]").forEach((b) => b.addEventListener("click", () => {
+      guardar("vdf_codigo", b.dataset.c); apagar("vdf_guia_visto"); arrancar();
+    }));
+  }
+  function mudarPessoaDemo() {
+    apagar("vdf_codigo");
+    try { history.replaceState(null, "", location.pathname + location.search.replace(/([?&])c=[^&]*&?/, "$1").replace(/[?&]$/, "")); } catch (e) {}
+    Object.assign(estado, { codigo: null, tipo: null, nome: null, firmas: [], firma: null, token: null, lote: null });
+    mostrarBarraFirma();
+    arrancar();
+  }
+
+  if (API.modoDemo) {
+    const r = document.querySelector(".rodape");
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "ligacao"; b.id = "demo-pessoa";
+    b.textContent = "Demonstração: mudar de pessoa";
+    b.addEventListener("click", mudarPessoaDemo);
+    r.prepend(b, document.createElement("br"));
+  }
+
+  async function arrancar() {
+    aplicarMarca();
+    ecraCarregar();
+
+    const codigo = lerCodigo();
+    if (!codigo && API.modoDemo) return ecraDemo();
+    if (!codigo) {
+      return ecraAviso({ icone: "ligacao", titulo: "Abra o link que recebeu", texto: `Para usar esta app, abra o link pessoal que a ${C.nomeCurto} lhe enviou.`, contactos: true });
+    }
+    estado.codigo = codigo;
+
+    let r;
+    try { r = await API.validar(codigo); }
+    catch (e) {
+      // Sem internet: se já entrou antes neste telemóvel, pode fotografar na mesma (envia mais tarde)
+      const g = ler("vdf_acesso_" + codigo);
+      const sessao = ler("vdf_sessao_" + codigo);
+      if (g && (g.tipo === "cliente" || (sessao && sessao.expira > Date.now()))) {
+        estado.tipo = g.tipo; estado.nome = g.nome; estado.semRede = true;
+        if (sessao) estado.token = sessao.token;
+        return entrou(g.firmas);
+      }
+      return ecraAviso({ titulo: "Sem internet", texto: "Verifique a ligação e tente outra vez.", botao: { texto: "Tentar outra vez", acao: arrancar } });
+    }
+    if (!r.ok) {
+      if (r.erro === "desativado") return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+      apagar("vdf_codigo");
+      return ecraAviso({ titulo: "Link inválido", texto: `Este link não é válido. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+    }
+    estado.tipo = r.tipo;
+    estado.nome = r.nome;
+
+    if (r.tipo === "cliente") return entrou(r.firmas);
+
+    // Colaborador: PIN lembrado durante 8 horas
+    const sessao = ler("vdf_sessao_" + codigo);
+    if (sessao && sessao.expira > Date.now()) {
+      try {
+        const t = await API.entrarComToken(codigo, sessao.token);
+        if (t.ok) { estado.token = sessao.token; return entrou(t.firmas); }
+      } catch (e) {
+        // sem internet: continua com o acesso guardado, para poder fotografar e enviar depois
+        const g = ler("vdf_acesso_" + codigo);
+        if (g) { estado.token = sessao.token; estado.semRede = true; return entrou(g.firmas); }
+      }
+    }
+    apagar("vdf_sessao_" + codigo);
+    ir("pin", true);
+  }
+
+  try { if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  } } catch (e) {}
+  arrancar();
+})();

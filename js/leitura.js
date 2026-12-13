@@ -1,0 +1,144 @@
+/* Identificar o fornecedor de uma fatura:
+   1) código QR português (BarcodeDetector ou jsQR)
+   2) OCR (Tesseract.js) à procura de um NIF válido
+   Devolve { origem: "qr"|"ocr"|null, nif, numero, data, total, adquirente, atcud } */
+(function () {
+  "use strict";
+
+  // ---------- NIF ----------
+  function nifValido(n) {
+    n = String(n || "");
+    if (!/^\d{9}$/.test(n)) return false;
+    if (!/^(1|2|3|5|6|7|8|9|45)/.test(n)) return false;
+    let s = 0;
+    for (let i = 0; i < 8; i++) s += +n[i] * (9 - i);
+    const r = s % 11;
+    return +n[8] === (r < 2 ? 0 : 11 - r);
+  }
+  const CONSUMIDOR_FINAL = "999999990";
+
+  // ---------- QR das faturas portuguesas (Portaria 195/2020) ----------
+  function lerTextoQR(t) {
+    if (!t || !/(^|\*)A:\d{9}/.test(t)) return null;
+    const c = {};
+    t.split("*").forEach((p) => { const i = p.indexOf(":"); if (i > 0) c[p.slice(0, i)] = p.slice(i + 1); });
+    const f = c.F || "";
+    return {
+      origem: "qr",
+      nif: c.A,
+      adquirente: c.B || null,
+      tipoDoc: c.D || null,
+      data: /^\d{8}$/.test(f) ? `${f.slice(0, 4)}-${f.slice(4, 6)}-${f.slice(6, 8)}` : null,
+      numero: c.G || null,
+      atcud: c.H || null,
+      total: c.O ? Number(c.O) : null
+    };
+  }
+
+  async function imagemDe(blob, maxLado) {
+    const bmp = await createImageBitmap(blob);
+    const f = Math.min(1, (maxLado || 4000) / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
+    const x = c.getContext("2d", { willReadFrequently: true });
+    x.drawImage(bmp, 0, 0, c.width, c.height);
+    if (bmp.close) bmp.close();
+    return { canvas: c, dados: x.getImageData(0, 0, c.width, c.height) };
+  }
+
+  async function procurarQR(blob) {
+    const { canvas, dados } = await imagemDe(blob);
+    // 1) Leitor do próprio telemóvel (Android/Chrome), rápido
+    if ("BarcodeDetector" in window) {
+      try {
+        const bd = new window.BarcodeDetector({ formats: ["qr_code"] });
+        for (const r of await bd.detect(canvas)) {
+          const q = lerTextoQR(r.rawValue);
+          if (q) return q;
+        }
+      } catch (e) { /* segue para o jsQR */ }
+    }
+    // 2) jsQR, na imagem inteira e depois em metades (QR pequeno em página grande)
+    if (!window.jsQR) return null;
+    const tentar = (img) => { const r = window.jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" }); return r && lerTextoQR(r.data); };
+    let q = tentar(dados);
+    if (q) return q;
+    const x = canvas.getContext("2d");
+    const h = canvas.height;
+    for (const [y0, y1] of [[0.45, 1], [0, 0.55]]) {
+      q = tentar(x.getImageData(0, Math.round(h * y0), canvas.width, Math.round(h * (y1 - y0))));
+      if (q) return q;
+    }
+    return null;
+  }
+
+  // ---------- OCR ----------
+  let ocrP = null;
+  function ocr() {
+    if (ocrP) return ocrP;
+    const base = new URL("vendor/tesseract/", document.baseURI).href;
+    ocrP = (async () => {
+      if (!window.Tesseract) {
+        await new Promise((ok, falha) => {
+          const s = document.createElement("script");
+          s.src = base + "tesseract.min.js"; s.onload = ok; s.onerror = falha;
+          document.head.appendChild(s);
+        });
+      }
+      return window.Tesseract.createWorker("por", 1, {
+        workerPath: base + "worker.min.js", corePath: base, langPath: base + "lang", gzip: true,
+        cacheMethod: "write", workerBlobURL: false
+      });
+    })();
+    ocrP.catch(() => { ocrP = null; });
+    return ocrP;
+  }
+
+  function nifsNoTexto(texto, nifFirma) {
+    const linhas = texto.split(/\n/);
+    const achados = [];
+    linhas.forEach((l, i) => {
+      // 9 dígitos, aceitando espaços ou pontos entre eles (ex.: 500 123 458)
+      const re = /(?:^|[^\d])((?:\d[ .]?){8}\d)(?!\d)/g;
+      let m;
+      while ((m = re.exec(l))) {
+        const n = m[1].replace(/[ .]/g, "");
+        if (!nifValido(n) || n === nifFirma || n === CONSUMIDOR_FINAL) continue;
+        const chave = /N\.?\s?I\.?\s?F|NIPC|[Cc]ontribuinte/.test(l);
+        achados.push({ nif: n, linha: i, chave });
+      }
+    });
+    // o emitente costuma estar no topo; dá prioridade às linhas com "NIF"/"Contribuinte"
+    achados.sort((a, b) => (b.chave - a.chave) || (a.linha - b.linha));
+    return achados.map((a) => a.nif);
+  }
+
+  async function procurarNifOCR(blob, nifFirma) {
+    const w = await ocr();
+    const { canvas } = await imagemDe(blob, 2000);
+    // só a metade de cima (onde está o emitente) — mais rápido
+    const topo = document.createElement("canvas");
+    topo.width = canvas.width; topo.height = Math.round(canvas.height * 0.5);
+    topo.getContext("2d").drawImage(canvas, 0, 0);
+    let { data } = await w.recognize(topo);
+    let nifs = nifsNoTexto(data.text, nifFirma);
+    if (!nifs.length) {
+      ({ data } = await w.recognize(canvas));
+      nifs = nifsNoTexto(data.text, nifFirma);
+    }
+    return nifs.length ? { origem: "ocr", nif: nifs[0], adquirente: null, data: null, numero: null, total: null } : null;
+  }
+
+  // ---------- Fatura inteira ----------
+  // QR em qualquer página (muitas vezes está só na última); OCR só na 1.ª página
+  async function identificar(paginas, nifFirma) {
+    for (let i = paginas.length - 1; i >= 0; i--) {
+      try { const q = await procurarQR(paginas[i].blob); if (q) return Object.assign(q, { paginaQR: i }); }
+      catch (e) { console.warn("QR", e); }
+    }
+    try { return await procurarNifOCR(paginas[0].blob, nifFirma); }
+    catch (e) { console.warn("OCR", e); return null; }
+  }
+
+  window.Leitura = { identificar, procurarQR, lerTextoQR, nifValido, nifsNoTexto, CONSUMIDOR_FINAL };
+})();
