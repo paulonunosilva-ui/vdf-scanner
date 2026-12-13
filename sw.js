@@ -1,6 +1,6 @@
 /* Guarda a app no telemóvel para abrir depressa e sem rede.
    Ao publicar uma versão nova, aumente o número em VERSAO. */
-const VERSAO = "vdf-scanner-v4";
+const VERSAO = "vdf-scanner-v5";
 const FICHEIROS = [
   "./", "index.html", "estilos.css", "config.js", "manifest.webmanifest",
   "js/app.js", "js/api.js", "js/desenhos.js", "js/visao.js", "js/visao-worker.js", "js/camara.js", "js/armazem.js", "js/leitura.js", "js/pdf.js", "vendor/jsQR.js",

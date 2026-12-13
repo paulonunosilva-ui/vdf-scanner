@@ -399,3 +399,14 @@ body.com-camara { overflow: hidden; }
 .ecra > .miniatura { max-width: 150px; }
 .ecra > .miniatura img { max-height: 170px; }
 .ecra > .contador + .miniatura + .pagina-info { margin: 6px 0 12px !important; }
+
+/* Fatura já enviada: ecrã vermelho para chamar a atenção */
+body.alarme-repetida { background: #C62828; animation: alarme-pisca 0.5s ease-in-out 3; }
+body.alarme-repetida #ecra { background: #FFEBEE; box-shadow: inset 0 0 0 8px #C62828; }
+@keyframes alarme-pisca { 0%, 100% { background: #C62828; } 50% { background: #FF5252; } }
+.alarme-banner { display: flex; flex-direction: column; gap: 6px; background: #C62828; color: #fff; border: 4px solid #7F0000; border-radius: var(--raio); padding: 18px; margin-bottom: 18px; font-size: 20px; text-align: center; }
+.alarme-banner strong { font-size: 30px; letter-spacing: 1px; }
+.aviso-fatura.repetida { background: #FFE3E3; border: 4px solid #C62828; }
+.aviso-fatura.repetida .aviso-texto { color: #B71C1C; font-weight: 700; font-size: 20px; }
+@media (prefers-reduced-motion: reduce) { body.alarme-repetida { animation: none; } }
+body.alarme-repetida footer, body.alarme-repetida footer * { color: #fff !important; }

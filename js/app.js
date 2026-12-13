@@ -89,6 +89,7 @@
     if (["inicio", "digitalizar", "lote", "preparar", "resumo", "envio", "enviado"].includes(nome) && (!estado.firma || !estado.lote)) nome = "firmas";
     if (nome !== "digitalizar" && window.Camara) window.Camara.fechar();
     mostrarBarraFirma();
+    document.body.classList.remove("alarme-repetida");
     ECRAS[nome]();
     window.scrollTo(0, 0);
     ecra.focus({ preventScroll: true });
@@ -560,7 +561,17 @@
     const grupos = PDF.agrupar(lote.faturas);
     const comAviso = lote.faturas.filter((f) => f.avisos && f.avisos.length);
     const porDecidir = comAviso.filter((f) => f.decisao !== "enviar");
+    const ehRepetida = (f) => f.avisos.some((a) => a.tipo === "repetida" || a.tipo === "duplicadaLote");
+    const repetidas = porDecidir.filter(ehRepetida);
+    document.body.classList.toggle("alarme-repetida", repetidas.length > 0);
+    if (repetidas.length && navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
     ecra.innerHTML = `
+      ${repetidas.length ? `
+      <div class="alarme-banner" role="alert">
+        <strong>ATENÇÃO!</strong>
+        <span>${repetidas.length === 1 ? "Há uma fatura que JÁ FOI ENVIADA." : `Há ${repetidas.length} faturas que JÁ FORAM ENVIADAS.`}</span>
+        <span>Veja abaixo e escolha o que fazer.</span>
+      </div>` : ""}
       <h2>Resumo</h2>
       <p class="contador">${contagem(lote)}</p>
       <div class="grupos">
@@ -571,7 +582,7 @@
           </div>`).join("")}
       </div>
       ${comAviso.map((f) => `
-        <div class="aviso-fatura ${f.decisao === "enviar" ? "decidido" : ""}" data-id="${f.id}">
+        <div class="aviso-fatura ${f.decisao === "enviar" ? "decidido" : ehRepetida(f) ? "repetida" : ""}" data-id="${f.id}">
           ${miniaturaDe(f)}
           <div>
             <p class="aviso-quem">${esc(f.fornecedor || "")}${f.numero ? " · " + esc(f.numero) : ""}</p>
