@@ -466,11 +466,13 @@
           ? { tipo: "outraFirma", texto: "Esta fatura não tem o NIF da firma (consumidor final). Enviar na mesma?" }
           : { tipo: "outraFirma", texto: `Esta fatura parece ser de outra firma (NIF ${formataNif(f.adquirente)}). Enviar na mesma?` });
       }
+      let dupla = false;
       if (f.nif && f.numero) {
         const k = f.nif + "|" + f.numero;
-        if (vistas.has(k)) f.avisos.push({ tipo: "duplicadaLote", texto: "Esta fatura está duas vezes neste lote." });
+        if (vistas.has(k)) dupla = true;
         else vistas.set(k, f);
       }
+      if (dupla) f.avisos.push({ tipo: "duplicadaLote", texto: "Esta fatura está duas vezes neste lote." });
     }
     const paraVer = lote.faturas.filter((f) => f.nif && f.numero).map((f) => ({ nif: f.nif, numero: f.numero }));
     if (paraVer.length) {
@@ -594,7 +596,7 @@
       await gravarLote();
       mostrar("resumo");
     }));
-    $("#enviar").addEventListener("click", () => ir("envio", true));
+    $("#enviar").addEventListener("click", (ev) => { ev.currentTarget.disabled = true; ir("envio", true); });
     $("#voltar-lote").addEventListener("click", () => ir("lote", true));
   };
 
@@ -606,7 +608,13 @@
     r.readAsDataURL(blob);
   });
 
-  ECRAS.envio = function () { enviar().catch((e) => { console.error(e); erroEnvio("rede"); }); };
+  // Um envio de cada vez (um toque duplo em "Enviar" não pode mandar o mesmo e-mail duas vezes)
+  let aEnviar = false;
+  ECRAS.envio = function () {
+    if (aEnviar) return;
+    aEnviar = true;
+    enviar().catch((e) => { console.error(e); erroEnvio("rede"); }).finally(() => { aEnviar = false; });
+  };
 
   async function enviar() {
     const lote = estado.lote;

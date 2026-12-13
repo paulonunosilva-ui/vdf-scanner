@@ -12,6 +12,8 @@
   const MOVIMENTO_MAX = 0.02;      // quanto os cantos podem mexer (fração da foto)
   const VERDE_APOS_MS = 300;       // parado durante… fica verde
   const AUTO_APOS_MS = 1000;       // parado durante… tira a foto
+  const MUDOU_MIN = 0.06;          // um canto mexeu mais do que isto (fração da imagem): é outra folha
+  let ultimoContorno = null;       // contorno da última folha fotografada
   const BRILHO_MIN_VIVO = 45;      // abaixo disto: "Pouca luz"
   const DESFOQUE_MAX = 0.45;       // acima disto a foto está tremida/desfocada
   const BRILHO_MIN_FOTO = 60;      // abaixo disto a foto está escura
@@ -43,7 +45,10 @@
       captura: null,
       fantasma: null,
       somCtx: null,
-      aoVivo: false
+      aoVivo: false,
+      armado: !ultimoContorno, // depois de uma foto, só volta a tirar sozinho quando a folha mudar
+      semPapel: 0,
+      contornoAtual: null
     };
     try { E.somCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
 
@@ -121,14 +126,14 @@
     fechar: () => { const c = E.op.aoCancelar; fechar(); c && c(); },
     disparar: () => capturar("mao"),
     luz: alternarLuz,
-    repetir: () => { E.captura = null; voltarAoVivo(); },
+    repetir: () => { E.captura = null; esquecerFoto(); voltarAoVivo(); },
     ajustar: () => editarCantos(),
     aceitar: () => aceitar(),
     usarMesmo: () => (E.partes ? revisaoParte() : E.captura.encontrou ? mostrarRevisao() : editarCantos(true)),
     partes: () => iniciarPartes(),
     maisParte: () => { E.captura = null; voltarAoVivo(); },
     terminarTalao: () => terminarTalao(),
-    repetirParte: () => { E.partes.pop(); atualizarFantasma(); E.captura = null; voltarAoVivo(); },
+    repetirParte: () => { E.partes.pop(); atualizarFantasma(); E.captura = null; esquecerFoto(); voltarAoVivo(); },
     escolherFicheiro: () => E.input.click(),
     cantosPronto: () => aplicarCantos(),
     cantosCancelar: () => mostrarRevisao()
@@ -256,10 +261,12 @@
     }
     if (!q) {
       E.historico = []; E.estavelDesde = null;
+      if (++E.semPapel >= 2) E.armado = true;
       desenharContorno(null);
       return dica(E.partes ? `Aponte para o talão (parte ${E.partes.length + 1})` : "Aponte para a fatura");
     }
     E.historico.push({ t: agora, q });
+    E.semPapel = 0;
 
     // tamanho do papel na foto
     const lados = medir(q);
@@ -280,11 +287,26 @@
       desenharContorno(q, "amarelo");
       return dica(aviso);
     }
+    // Ainda é a folha que acabou de fotografar, no mesmo sítio? Não tira outra foto sozinho.
+    // Volta a tirar quando a folha sai da imagem ou é mexida (ao trocar de folha ou virar a página).
+    if (!E.armado && (!ultimoContorno || distanciaNorm(q, ultimoContorno) > MUDOU_MIN)) E.armado = true;
+    if (!E.armado) {
+      E.estavelDesde = null;
+      desenharContorno(q, "amarelo");
+      return dica(E.partes ? "Puxe o talão para a parte seguinte" : "Esta já está. Ponha a seguinte ou carregue no botão redondo");
+    }
+    E.contornoAtual = q;
     if (!E.estavelDesde) E.estavelDesde = agora;
     const parado = agora - E.estavelDesde;
     desenharContorno(q, parado >= VERDE_APOS_MS ? "verde" : "amarelo");
     dica(parado >= VERDE_APOS_MS ? "Não mexa…" : "Segure firme");
     if (parado >= AUTO_APOS_MS) capturar("auto");
+  }
+
+  function distanciaNorm(a, b) {
+    let m = 0;
+    for (let i = 0; i < 4; i++) m = Math.max(m, Math.hypot(a[i].x - b[i].x, a[i].y - b[i].y));
+    return m;
   }
 
   function medir(q) {
@@ -372,6 +394,8 @@
     if (E.video.readyState < 2) return;
     E.aCapturar = true;
     E.ultimaOrigem = origem;
+    E.contornoAnterior = ultimoContorno;
+    ultimoContorno = E.contornoAtual || null;
     sinal();
     const flash = E.el.querySelector(".cam-flash");
     flash.classList.remove("ativo"); void flash.offsetWidth; flash.classList.add("ativo");
@@ -673,6 +697,12 @@
     E.painel.hidden = false;
     E.painel.dataset.tipo = tipo || "";
     E.painel.scrollTop = 0;
+  }
+
+  // "Repetir foto": a mesma folha pode voltar a ser fotografada sozinha
+  function esquecerFoto() {
+    ultimoContorno = E.contornoAnterior || null;
+    E.armado = true;
   }
 
   function voltarAoVivo() {
