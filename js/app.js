@@ -419,7 +419,7 @@
     for (let i = 0; i < n; i++) { const u = x.charCodeAt(i) - ma, v = y.charCodeAt(i) - mb; sxy += u * v; sxx += u * u; syy += v * v; }
     return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 0;
   }
-  const SEMELHANCA_IGUAL = 0.93;   // medido: a mesma fatura 0,86–0,95; faturas diferentes do mesmo fornecedor até 0,85
+  const SEMELHANCA_IGUAL = 0.9;   // medido: a mesma fatura 0,86–0,95; faturas diferentes do mesmo fornecedor até 0,85
 
   // A fatura g é a mesma que f? "certa" (mesmo fornecedor e n.º no QR) ou "parece" (imagem quase igual)
   function mesmaFatura(f, g) {
@@ -435,8 +435,7 @@
     if (!lote || f.naoDuplicada) return;
     const i = lote.faturas.indexOf(f);
     let dup = null;
-    for (let j = 0; j < lote.faturas.length && !dup; j++) {
-      if (j === i) continue;
+    for (let j = 0; j < i && !dup; j++) {           // só as fotos tiradas antes: a repetida é a mais recente
       const tipo = mesmaFatura(f, lote.faturas[j]);
       if (tipo) dup = { tipo, n: j + 1 };
     }
@@ -448,26 +447,29 @@
     }
     f.duplicada = dup;
     if (dup) await gravarLote();
-    if (dup && estado.ecraAtual === "lote" && lote.faturas[lote.faturas.length - 1] === f) mostrarAvisoDuplicada(f);
+    if (dup && estado.ecraAtual === "lote") mostrarAvisoDuplicada(f);
   }
 
   function mostrarAvisoDuplicada(f) {
     const d = f.duplicada;
     if (!d || f.naoDuplicada || $("#aviso-dupla")) return;
-    const titulo = d.tipo === "enviada" ? "ESTA FATURA JÁ FOI ENVIADA" : "FATURA REPETIDA";
-    const texto = d.tipo === "enviada" ? `Já foi enviada em ${dataPT(d.data)}.`
-      : d.tipo === "certa" ? `É igual à fatura ${d.n} deste lote.`
-      : `Parece igual à fatura ${d.n} deste lote.`;
+    const lote = estado.lote;
+    const nEsta = lote.faturas.indexOf(f) + 1;
+    const ultima = nEsta === lote.faturas.length;
+    const qual = ultima ? "Esta fatura" : `A fatura ${nEsta}`;
+    const titulo = d.tipo === "enviada" ? (ultima ? "ESTA FATURA JÁ FOI ENVIADA" : `A FATURA ${nEsta} JÁ FOI ENVIADA`) : "FATURA REPETIDA";
+    const texto = d.tipo === "enviada" ? `${qual} já foi enviada em ${dataPT(d.data)}.`
+      : d.tipo === "certa" ? `${qual} é igual à fatura ${d.n} deste lote.`
+      : `${qual} parece igual à fatura ${d.n} deste lote.`;
     const el = document.createElement("div");
     el.className = "alarme-banner"; el.id = "aviso-dupla"; el.setAttribute("role", "alert");
     el.innerHTML = `<strong>${titulo}</strong><span>${texto}</span>
-      <button type="button" class="botao" id="dupla-apagar">Apagar esta foto</button>
+      <button type="button" class="botao" id="dupla-apagar">${ultima ? "Apagar esta foto" : `Apagar a fatura ${nEsta}`}</button>
       <button type="button" class="botao secundario" id="dupla-manter">${d.tipo === "parece" ? "É outra fatura, manter" : "Manter na mesma"}</button>`;
     ecra.prepend(el);
     document.body.classList.add("alarme-repetida");
     if (navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
     $("#dupla-apagar").addEventListener("click", async () => {
-      const lote = estado.lote;
       lote.faturas = lote.faturas.filter((x) => x !== f);
       document.body.classList.remove("alarme-repetida");
       await gravarLote();
@@ -501,7 +503,8 @@
         <button type="button" class="botao botao-enviar" id="enviar-tudo">Enviar tudo</button>
       </div>
       <button type="button" class="ligacao" id="tirar-pagina">Apagar a última página</button>`;
-    if (f.duplicada && !f.naoDuplicada) mostrarAvisoDuplicada(f);
+    const dupla = lote.faturas.find((x) => x.duplicada && !x.naoDuplicada);
+    if (dupla) mostrarAvisoDuplicada(dupla);
     $("#mais-pagina").addEventListener("click", () => { estado.modoPagina = "mais"; ir("digitalizar"); });
     $("#outra-fatura").addEventListener("click", () => novaFatura());
     $("#enviar-tudo").addEventListener("click", () => ir("preparar"));
@@ -1023,6 +1026,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
+  const VERSAO_APP = "15";   // igual ao número em sw.js (vdf-scanner-vNN)
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
@@ -1085,6 +1089,9 @@
     mostrarBarraFirma();
     arrancar();
   }
+
+  // versão no rodapé (para saber se o telemóvel já tem a app nova)
+  { const r = document.querySelector(".rodape"); if (r && !/versão/.test(r.textContent)) r.firstChild.textContent += " · versão " + VERSAO_APP; }
 
   if (API.modoDemo) {
     const r = document.querySelector(".rodape");
