@@ -351,14 +351,19 @@
 
   // Identificar o fornecedor em segundo plano (QR; se não houver, OCR)
   function analisar(f) {
+    f.lida = false;
+    const t0 = performance.now();
+    atualizarLeitura(f);
     const p = Leitura.identificar(f.paginas, estado.firma.nif).then(async (r) => {
+      f.lida = true; f.tempoLeitura = Math.round(performance.now() - t0);
       if (r && (!f.nif || r.origem === "qr")) {
         Object.assign(f, { nif: r.nif, origem: r.origem, numero: r.numero, data: r.data, total: r.total, adquirente: r.adquirente, tipoDoc: r.tipoDoc || f.tipoDoc || null, nomeSugerido: r.nomeSugerido || f.nomeSugerido || null });
         if (estado.lote && estado.lote.faturas.includes(f)) await gravarLote();
       }
+      atualizarLeitura(f);
       if (estado.lote && estado.lote.faturas.includes(f)) verificarDuplicada(f).catch((e) => console.warn(e));
       return r;
-    }).catch((e) => { console.warn(e); return null; });
+    }).catch((e) => { console.warn(e); f.lida = true; atualizarLeitura(f); return null; });
     estado.analises.set(f.id, p);
     return p;
   }
@@ -380,7 +385,7 @@
 
   async function adicionarPagina(pagina) {
     const lote = estado.lote;
-    const pg = { blob: pagina.blob, largura: pagina.largura, altura: pagina.altura, tipo: pagina.tipo, kb: pagina.kb };
+    const pg = { blob: pagina.blob, largura: pagina.largura, altura: pagina.altura, tipo: pagina.tipo, kb: pagina.kb, fonte: pagina.fonte };
     let f;
     if (estado.modoPagina === "mais" && lote.faturas.length) {
       f = lote.faturas[lote.faturas.length - 1];
@@ -393,6 +398,35 @@
     await gravarLote();
     // o QR pode estar na página nova (muitas vezes está na última)
     if (f.origem !== "qr" && !f.manual) analisar(f);
+  }
+
+  // ---------- O que se leu da fatura (mostrado no ecrã do lote) ----------
+  function textoLeitura(f) {
+    if (f.manual) return "";
+    let t;
+    if (f.origem === "qr") t = `✓ Código QR lido: NIF ${formataNif(f.nif)}${f.numero ? " · n.º " + esc(f.numero) : ""}`;
+    else if (f.origem === "ocr") t = `Sem código QR · NIF lido no texto: ${formataNif(f.nif)}`;
+    else if (f.lida === false) t = "A ler o código QR…";
+    else if (f.lida) t = "⚠ Não consegui ler o código QR nem o NIF desta fatura.";
+    else return "";
+    if (MEDIR) {
+      const lote = estado.lote, i = lote ? lote.faturas.indexOf(f) : -1;
+      let melhor = null;
+      if (f.assinatura) for (let j = 0; j < i; j++) {
+        const g = lote.faturas[j];
+        if (!g.assinatura) continue;
+        const v = semelhanca(f.assinatura, g.assinatura);
+        if (!melhor || v > melhor.v) melhor = { v, n: j + 1 };
+      }
+      const pg = f.paginas[f.paginas.length - 1];
+      t += ` [${f.tempoLeitura != null ? (f.tempoLeitura / 1000).toFixed(1) + " s" : "…"}${melhor ? ` · imagem ${melhor.v.toFixed(2)} vs fatura ${melhor.n}` : ""} · ${esc(pg.fonte || "")} → ${pg.largura}×${pg.altura}, ${pg.kb} KB]`;
+    }
+    return t;
+  }
+  function atualizarLeitura(f) {
+    const el = document.getElementById("leitura");
+    const lote = estado.lote;
+    if (el && lote && lote.faturas[lote.faturas.length - 1] === f) el.innerHTML = textoLeitura(f);
   }
 
   // ---------- A mesma fatura duas vezes ----------
@@ -497,6 +531,7 @@
       <p class="contador" id="contador">${contagem(lote)}</p>
       <div class="miniatura"><img src="${estado.urlMini}" alt="Última página digitalizada"></div>
       <p class="pagina-info">Fatura ${lote.faturas.length} · página ${f.paginas.length}</p>
+      <p class="leitura" id="leitura">${textoLeitura(f)}</p>
       <div class="teclas-lote">
         <button type="button" class="botao secundario" id="mais-pagina">Mais uma página<small>desta fatura</small></button>
         <button type="button" class="botao secundario" id="outra-fatura" ${cheio ? "disabled" : ""}>Outra fatura</button>
@@ -1027,7 +1062,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "16";   // igual ao número em sw.js (vdf-scanner-vNN)
+  const VERSAO_APP = "17";   // igual ao número em sw.js (vdf-scanner-vNN)
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {

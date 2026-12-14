@@ -400,13 +400,51 @@
     const flash = E.el.querySelector(".cam-flash");
     flash.classList.remove("ativo"); void flash.offsetWidth; flash.classList.add("ativo");
 
-    const tela = paraTela(E.video, LADO_CAPTURA);
-    // contorno ao vivo, para usar se a nova análise falhar
     const det = E.ultimaDet;
-    const vivo = det && det.cantos && E.historico.length
+    const doVideo = paraTela(E.video, LADO_CAPTURA);
+    // vídeo fraco (muitos Android dão só 1920×1080): tira uma foto a sério, com a resolução da câmara,
+    // para o código QR ficar legível. Se demorar ou falhar, fica a imagem do vídeo.
+    const alta = await fotoAltaResolucao();
+    if (!E) return;
+    const tela = alta || doVideo;
+    // contorno ao vivo, para usar se a nova análise falhar (só se a imagem tiver a mesma forma do vídeo)
+    const mesmaForma = Math.abs(tela.width / tela.height - doVideo.width / doVideo.height) < 0.02;
+    const vivo = det && det.cantos && E.historico.length && mesmaForma
       ? det.cantos.map((p) => ({ x: p.x / det.largura * tela.width, y: p.y / det.altura * tela.height })) : null;
+    E.fonteFoto = alta ? "foto" : "vídeo";
     await tratarFoto(tela, vivo);
     if (E) E.aCapturar = false;
+  }
+
+  let fotoAltaFalhou = false;  // se falhar uma vez, não volta a tentar enquanto a app estiver aberta
+  const LADO_FOTO = 3264;      // foto tirada com takePhoto: um pouco maior, para o QR ficar nítido
+  async function fotoAltaResolucao() {
+    const v = E.video;
+    if (Math.min(v.videoWidth, v.videoHeight) >= 1500) return null;   // o vídeo já chega
+    if (!("ImageCapture" in window) || !E.track || fotoAltaFalhou) return null;
+    try {
+      const ic = E.imageCapture || (E.imageCapture = new window.ImageCapture(E.track));
+      const op = {};
+      if (!E.luz) {
+        try { const c = await ic.getPhotoCapabilities(); if (c.fillLightMode && c.fillLightMode.includes("off")) op.fillLightMode = "off"; } catch (e) {}
+      }
+      dica("A tirar a foto…");
+      const blob = await Promise.race([ic.takePhoto(op), new Promise((_, falha) => setTimeout(() => falha(new Error("demorou")), 3500))]);
+      if (!E) return null;
+      let bmp;
+      try { bmp = await createImageBitmap(blob, { imageOrientation: "from-image" }); }
+      catch (e) { bmp = await createImageBitmap(blob); }
+      // a foto tem de estar virada como o vídeo (ao alto ou deitada); se não, não se arrisca
+      if ((bmp.width > bmp.height) !== (v.videoWidth > v.videoHeight)) { fotoAltaFalhou = true; return null; }
+      if (Math.max(bmp.width, bmp.height) <= Math.max(v.videoWidth, v.videoHeight)) { fotoAltaFalhou = true; return null; }
+      const tela = paraTela(bmp, LADO_FOTO);
+      if (bmp.close) bmp.close();
+      return tela;
+    } catch (e) {
+      console.warn("takePhoto", e);
+      fotoAltaFalhou = true;        // não volta a tentar nesta câmara (fica a imagem do vídeo)
+      return null;
+    }
   }
 
   async function tratarFoto(tela, vivo) {
@@ -572,6 +610,9 @@
 
   function terminar(pagina) {
     pagina.kb = Math.round(pagina.blob.size / 1024);
+    // de onde veio a foto (para diagnóstico): vídeo da câmara ao vivo ou ficheiro, e o tamanho
+    const t = E.captura && E.captura.tela;
+    pagina.fonte = (E.aoVivo ? (E.fonteFoto || "vídeo") + " " + E.video.videoWidth + "×" + E.video.videoHeight + " → " : "ficheiro ") + (t ? t.width + "×" + t.height : "?");
     const fn = E.op.aoTerminar;
     fechar();
     fn && fn(pagina);

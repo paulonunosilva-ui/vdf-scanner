@@ -372,6 +372,8 @@ body.com-camara { overflow: hidden; }
 /* Página pronta (fase 2) */
 .pagina-pronta img { display: block; max-width: 100%; max-height: 50vh; margin: 0 auto; border: 1px solid var(--linha); border-radius: 8px; background: #fff; }
 .pagina-info { text-align: center; color: var(--suave); font-size: 17px; margin: 12px 0 18px !important; }
+.leitura { text-align: center; font-size: 17px; margin: -8px 0 16px !important; }
+.leitura:empty { display: none; }
 
 /* =====================================================================
    Lote, resumo e envio
