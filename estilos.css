@@ -157,6 +157,20 @@ button, input { font: inherit; color: inherit; }
 .tecla-firma:active { background: var(--fundo); border-color: var(--primaria); }
 .tecla-firma strong { display: block; font-size: 22px; line-height: 1.25; }
 .tecla-firma span { display: block; margin-top: 4px; color: var(--suave); font-size: 18px; }
+.tecla-firma .mes-firma { color: var(--texto); }
+.tecla-firma .mes-firma strong { display: inline; font-size: inherit; }
+
+/* Contador de faturas do mês */
+.mes-contador:empty { display: none; }
+.mes-contador {
+  margin: 18px 0 0;
+  padding: 12px 16px;
+  background: var(--superficie);
+  border: 1px solid var(--linha);
+  border-radius: 12px;
+  font-size: 21px;
+  text-align: center;
+}
 
 .pesquisa {
   width: 100%;

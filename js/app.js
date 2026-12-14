@@ -199,7 +199,7 @@
   };
 
   function teclaFirma(f, i) {
-    return `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(f.nome)}</strong><span>NIF ${esc(formataNif(f.nif))}</span></button>`;
+    return `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(f.nome)}</strong><span>NIF ${esc(formataNif(f.nif))}</span>${faturasDoMes(f) != null ? `<span class="mes-firma">${textoMes(f)}</span>` : ""}</button>`;
   }
   function ligarTeclasFirma(lista) {
     ecra.querySelectorAll(".tecla-firma").forEach((b) =>
@@ -260,6 +260,7 @@
         ${ICONES.camara}
         <span>Digitalizar fatura</span>
       </button>
+      <p class="mes-contador" id="mes-contador">${textoMes(estado.firma)}</p>
       <p class="frase">${esc(C.fraseInicial)}</p>
       <button type="button" class="botao secundario botao-medio" id="como-usar">Como usar</button>
       ${API.modoDemo ? `<p class="demo">Modo de demonstração — ainda sem ligação ao servidor.</p>` : ""}`;
@@ -280,6 +281,26 @@
   //   LOTE DE FATURAS
   // =====================================================================
   const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+
+  // ---------- Contador de faturas do mês (recomeça a 0 em cada mês) ----------
+  const mesHoje = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
+  function faturasDoMes(f) {
+    if (!f || f.mes == null) return null;
+    return f.mesRef === mesHoje() ? f.mes : 0;
+  }
+  function textoMes(f) {
+    const n = faturasDoMes(f);
+    return n == null ? "" : `Este mês: <strong>${plural(n, "fatura enviada", "faturas enviadas")}</strong>`;
+  }
+  // atualiza o número na firma escolhida e na lista guardada
+  function guardarMes(nif, n, mesRef) {
+    [estado.firma, ...(estado.firmas || [])].forEach((f) => { if (f && f.nif === nif) { f.mes = n; f.mesRef = mesRef; } });
+    if (estado.codigo && estado.firmas) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
+  }
+  function mostrarMes() {
+    const el = $("#mes-contador");
+    if (el && estado.firma) el.innerHTML = textoMes(estado.firma);
+  }
   function contagem(lote) {
     const nf = lote.faturas.length;
     const np = lote.faturas.reduce((s, f) => s + f.paginas.length, 0);
@@ -687,6 +708,7 @@
         parte: emails[i].parte, totalPartes: emails[i].totalPartes, anexos
       }));
       if (!r.ok) return erroEnvio(r.erro, r.mensagem);
+      if (r.mes != null) guardarMes(estado.firma.nif, r.mes, r.mesRef);
       // este e-mail seguiu: estas faturas saem do telemóvel
       const ids = new Set(emails[i].pdfs.flatMap((p) => p.ids));
       lote.faturas = lote.faturas.filter((f) => !ids.has(f.id));
@@ -720,6 +742,7 @@
         <h2>Enviado para a ${esc(C.nomeCurto)}</h2>
         <p class="enviado-firma">${esc(estado.firma.nome)}</p>
         <p>${plural(estado.enviadas || 0, "fatura enviada", "faturas enviadas")}, arrumadas por fornecedor.</p>
+        ${faturasDoMes(estado.firma) != null ? `<p class="mes-contador">${textoMes(estado.firma)}</p>` : ""}
       </div>
       <button type="button" class="botao" id="mesma">Mesma firma, outras faturas</button>
       ${estado.firmas.length > 1 ? `<button type="button" class="botao secundario" id="outra-firma">Outra firma</button>` : ""}`;
@@ -870,7 +893,17 @@
     estado.nome = r.nome || estado.nome;
     estado.firmas = r.firmas;
     guardar("vdf_acesso_" + codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
-    if (estado.firma && !r.firmas.some((f) => f.nif === estado.firma.nif)) { estado.firma = null; ir("firmas", true); }
+    if (estado.firma && !r.firmas.some((f) => f.nif === estado.firma.nif)) { estado.firma = null; ir("firmas", true); return; }
+    if (estado.firma) {
+      const nova = r.firmas.find((f) => f.nif === estado.firma.nif);
+      Object.assign(estado.firma, { mes: nova.mes, mesRef: nova.mesRef });
+      mostrarMes();
+    }
+    ecra.querySelectorAll(".tecla-firma[data-i]").forEach((b) => {
+      const f = r.firmas.find((x) => b.textContent.replace(/\s/g, "").includes(x.nif));
+      const s = b.querySelector(".mes-firma");
+      if (f && s) s.innerHTML = textoMes(f);
+    });
   }
 
   function lerCodigo() {

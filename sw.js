@@ -2,12 +2,12 @@
    Ao publicar uma versão nova, aumente o número em VERSAO.
    A app abre com a cópia guardada; a versão nova chega em segundo plano e fica ativa na abertura seguinte.
    IMPORTANTE: sem mudar VERSAO, os telemóveis continuam com a versão antiga. */
-const VERSAO = "vdf-scanner-v10";
+const VERSAO = "vdf-scanner-v11";
 // As bibliotecas (vendor/) ficam numa cópia à parte, que não se apaga a cada versão nova.
 const BIBLIOTECAS = "vdf-scanner-bibliotecas-1";
 const FICHEIROS = [
   "./", "index.html", "estilos.css", "config.js", "manifest.webmanifest",
-  "js/app.js", "js/api.js", "js/desenhos.js", "js/visao.js", "js/visao-worker.js", "js/camara.js", "js/armazem.js", "js/leitura.js", "js/pdf.js", "vendor/jsQR.js",
+  "js/app.js", "js/api.js", "js/desenhos.js", "js/visao.js", "js/visao-worker.js", "js/camara.js", "js/armazem.js", "js/leitura.js", "js/pdf.js", "js/qr-worker.js", "vendor/jsQR.js",
   "vendor/jspdf.umd.min.js", "vendor/opencv.js",
   "icones/icone-192.png", "icones/icone-512.png", "icones/apple-touch-icon.png"
 ];

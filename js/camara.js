@@ -7,7 +7,7 @@
 
   // ---- Afinações ----
   const LADO_DETECAO = 480;        // tamanho da imagem analisada ao vivo
-  const LADO_CAPTURA = 3264;       // tamanho máximo da foto guardada
+  const LADO_CAPTURA = 2560;       // tamanho máximo da foto trabalhada (chega para 1600 px de largura final, com o QR nítido)
   const INTERVALO_MS = 110;        // pausa entre análises ao vivo
   const MOVIMENTO_MAX = 0.02;      // quanto os cantos podem mexer (fração da foto)
   const VERDE_APOS_MS = 300;       // parado durante… fica verde
@@ -535,7 +535,7 @@
     mostrarPainel(`
       <h2 class="cam-titulo">Ficou bem?</h2>
       ${pequeno ? `<p class="cam-aviso-partes">O talão ficou pequeno para ler bem. Fotografe-o por partes, de cima para baixo.</p>` : ""}
-      <div class="cam-resultado ${talao ? "talao" : ""}"><img alt="Fatura digitalizada" src="${imagemParaURL(r.imagem)}"></div>
+      <div class="cam-resultado ${talao ? "talao" : ""}"><img alt="Fatura digitalizada"></div>
       <div class="cam-botoes">
         ${pequeno ? `<button type="button" class="botao" data-acao="partes">Fotografar por partes</button>` : ""}
         <button type="button" class="botao ${pequeno ? "secundario" : ""}" data-acao="aceitar">Está bem</button>
@@ -545,12 +545,28 @@
         </div>
         ${talao && !pequeno ? `<button type="button" class="ligacao" data-acao="partes">Talão comprido? Fotografar por partes</button>` : ""}
       </div>`, "revisao");
+    const cap = E.captura;
+    jpegDaCaptura().then((j) => {
+      const img = E && E.captura === cap && E.painel.querySelector(".cam-resultado img");
+      if (!img) return;
+      const url = URL.createObjectURL(j.blob);
+      img.onload = () => URL.revokeObjectURL(url);
+      img.src = url;
+    }).catch((e) => console.warn(e));
+  }
+
+  // O JPEG final é feito logo ao mostrar "Ficou bem?": serve para a pré-visualização
+  // e fica pronto para quando a pessoa carregar em "Está bem".
+  function jpegDaCaptura() {
+    const cap = E.captura, r = cap.resultado;
+    if (cap.jpgDe !== r) { cap.jpgDe = r; cap.jpgP = Visao.paraJpeg(r.imagem, 500); }
+    return cap.jpgP;
   }
 
   async function aceitar() {
     mostrarPainel(`<div class="cam-msg"><div class="roda"></div><p>A guardar…</p></div>`);
     const r = E.captura.resultado;
-    const jpg = await Visao.paraJpeg(r.imagem, 500);
+    const jpg = await jpegDaCaptura();
     terminar({ blob: jpg.blob, largura: jpg.largura, altura: jpg.altura, tipo: r.tipo, partes: 1 });
   }
 

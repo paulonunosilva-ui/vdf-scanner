@@ -58,7 +58,9 @@
         }
       } catch (e) { /* segue para o jsQR */ }
     }
-    // 2) jsQR, na imagem inteira e depois em metades (QR pequeno em página grande)
+    // 2) jsQR num "worker" (o ecrã não fica parado); se não der, aqui mesmo
+    try { const t = await qrNoWorker(dados); return t ? lerTextoQR(t) : null; }
+    catch (e) { console.warn("worker QR", e); }
     if (!window.jsQR) { try { await window.carregarScript("vendor/jsQR.js"); } catch (e) { return null; } }
     const tentar = (img) => { const r = window.jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" }); return r && lerTextoQR(r.data); };
     let q = tentar(dados);
@@ -70,6 +72,23 @@
       if (q) return q;
     }
     return null;
+  }
+
+  let qrWorker = null, qrSeq = 0;
+  const qrPendentes = new Map();
+  function qrNoWorker(dados) {
+    if (!qrWorker) {
+      qrWorker = new Worker(new URL("js/qr-worker.js", document.baseURI).href);
+      qrWorker.onmessage = (e) => { const p = qrPendentes.get(e.data.id); if (p) { qrPendentes.delete(e.data.id); p.ok(e.data.texto); } };
+      qrWorker.onerror = (e) => { qrPendentes.forEach((p) => p.falha(new Error("worker QR"))); qrPendentes.clear(); try { qrWorker.terminate(); } catch (x) {} qrWorker = null; e.preventDefault && e.preventDefault(); };
+    }
+    return new Promise((ok, falha) => {
+      const id = ++qrSeq;
+      qrPendentes.set(id, { ok, falha });
+      setTimeout(() => { if (qrPendentes.delete(id)) falha(new Error("demorou")); }, 30000);
+      const copia = new Uint8ClampedArray(dados.data);
+      qrWorker.postMessage({ id, largura: dados.width, altura: dados.height, dados: copia.buffer }, [copia.buffer]);
+    });
   }
 
   // ---------- OCR ----------

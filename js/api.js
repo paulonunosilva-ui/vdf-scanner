@@ -49,11 +49,17 @@ window.carregarScript = (function () {
   const espera = (ms) => new Promise((r) => setTimeout(r, ms));
   const semCliente = ({ nome, nif }) => ({ nome, nif });
 
+  // faturas enviadas este mês, como o servidor conta
+  const mesDemo = () => new Date().toISOString().slice(0, 7);
+  function comMes(lista) {
+    const d = lerDemo(), m = mesDemo();
+    return lista.map((f) => Object.assign(f, { mes: d.faturas.filter((x) => x.firma === f.nif && String(x.enviada).startsWith(m)).length, mesRef: m }));
+  }
   function firmasDe(codigo, p) {
-    if (p.tipo === "cliente") return FIRMAS_DEMO.filter((f) => f.cliente === codigo).map(semCliente);
-    if (String(p.firmas).trim().toLowerCase() === "todas") return FIRMAS_DEMO.map(semCliente);
+    if (p.tipo === "cliente") return comMes(FIRMAS_DEMO.filter((f) => f.cliente === codigo).map(semCliente));
+    if (String(p.firmas).trim().toLowerCase() === "todas") return comMes(FIRMAS_DEMO.map(semCliente));
     const lista = String(p.firmas).split(",").map((s) => s.trim());
-    return FIRMAS_DEMO.filter((f) => lista.includes(f.nif)).map(semCliente);
+    return comMes(FIRMAS_DEMO.filter((f) => lista.includes(f.nif)).map(semCliente));
   }
 
   const demo = {
@@ -177,7 +183,7 @@ window.carregarScript = (function () {
       (window.__demoAnexos = window.__demoAnexos || []).push(...dados.anexos.map((a) => ({ nome: a.nome, base64: a.base64 })));
       dados.anexos.forEach((a) => a.faturas.forEach((f) => d.faturas.push({ firma: dados.firma.nif, nif: f.nif, numero: f.numero, enviada: dia })));
       gravarDemo(d);
-      return { ok: true };
+      return { ok: true, mes: d.faturas.filter((x) => x.firma === dados.firma.nif && x.enviada.startsWith(mesDemo())).length, mesRef: mesDemo() };
     }
   });
 
