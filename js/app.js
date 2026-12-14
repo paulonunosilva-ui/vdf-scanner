@@ -90,6 +90,7 @@
     if (nome !== "digitalizar" && window.Camara) window.Camara.fechar();
     mostrarBarraFirma();
     document.body.classList.remove("alarme-repetida");
+    estado.ecraAtual = nome;
     ECRAS[nome]();
     window.scrollTo(0, 0);
     ecra.focus({ preventScroll: true });
@@ -354,6 +355,7 @@
         Object.assign(f, { nif: r.nif, origem: r.origem, numero: r.numero, data: r.data, total: r.total, adquirente: r.adquirente, tipoDoc: r.tipoDoc || f.tipoDoc || null, nomeSugerido: r.nomeSugerido || f.nomeSugerido || null });
         if (estado.lote && estado.lote.faturas.includes(f)) await gravarLote();
       }
+      if (estado.lote && estado.lote.faturas.includes(f)) verificarDuplicada(f).catch((e) => console.warn(e));
       return r;
     }).catch((e) => { console.warn(e); return null; });
     estado.analises.set(f.id, p);
@@ -385,10 +387,98 @@
     } else {
       f = { id: novoId(), criada: Date.now(), paginas: [pg] };
       lote.faturas.push(f);
+      try { f.assinatura = await assinaturaImagem(pg.blob); } catch (e) { console.warn(e); }
     }
     await gravarLote();
     // o QR pode estar na página nova (muitas vezes está na última)
     if (f.origem !== "qr" && !f.manual) analisar(f);
+  }
+
+  // ---------- A mesma fatura duas vezes ----------
+  // Assinatura da imagem: a 1.ª página em ponto pequeno (48 x 68, tons de cinzento), em texto.
+  const ASS_L = 48, ASS_A = 68;
+  async function assinaturaImagem(blob) {
+    const bmp = await createImageBitmap(blob);
+    const c = document.createElement("canvas"); c.width = ASS_L; c.height = ASS_A;
+    const x = c.getContext("2d", { willReadFrequently: true });
+    x.drawImage(bmp, 0, 0, ASS_L, ASS_A);
+    if (bmp.close) bmp.close();
+    const d = x.getImageData(0, 0, ASS_L, ASS_A).data;
+    let t = "";
+    for (let i = 0; i < ASS_L * ASS_A; i++) t += String.fromCharCode(Math.round(d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11));
+    return btoa(t);
+  }
+  // semelhança entre 0 e 1 (correlação); 1 = imagens iguais
+  function semelhanca(a, b) {
+    const x = atob(a), y = atob(b), n = x.length;
+    if (n !== y.length || !n) return 0;
+    let ma = 0, mb = 0;
+    for (let i = 0; i < n; i++) { ma += x.charCodeAt(i); mb += y.charCodeAt(i); }
+    ma /= n; mb /= n;
+    let sxy = 0, sxx = 0, syy = 0;
+    for (let i = 0; i < n; i++) { const u = x.charCodeAt(i) - ma, v = y.charCodeAt(i) - mb; sxy += u * v; sxx += u * u; syy += v * v; }
+    return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 0;
+  }
+  const SEMELHANCA_IGUAL = 0.93;   // medido: a mesma fatura 0,86–0,95; faturas diferentes do mesmo fornecedor até 0,85
+
+  // A fatura g é a mesma que f? "certa" (mesmo fornecedor e n.º no QR) ou "parece" (imagem quase igual)
+  function mesmaFatura(f, g) {
+    if (f.nif && f.numero && g.nif && g.numero) return f.nif === g.nif && f.numero === g.numero ? "certa" : null;
+    if (f.nif && g.nif && f.nif !== g.nif) return null;
+    if (f.assinatura && g.assinatura && semelhanca(f.assinatura, g.assinatura) >= SEMELHANCA_IGUAL) return "parece";
+    return null;
+  }
+
+  // Depois de ler a fatura: igual a outra do lote? Já enviada antes? Avisa logo.
+  async function verificarDuplicada(f) {
+    const lote = estado.lote;
+    if (!lote || f.naoDuplicada) return;
+    const i = lote.faturas.indexOf(f);
+    let dup = null;
+    for (let j = 0; j < lote.faturas.length && !dup; j++) {
+      if (j === i) continue;
+      const tipo = mesmaFatura(f, lote.faturas[j]);
+      if (tipo) dup = { tipo, n: j + 1 };
+    }
+    if (!dup && f.nif && f.numero) {
+      try {
+        const r = await API.verificarRepetidas(Object.assign(sessao(), { nifFirma: estado.firma.nif, faturas: [{ nif: f.nif, numero: f.numero }] }));
+        if (r.ok && r.repetidas.length) dup = { tipo: "enviada", data: r.repetidas[0].enviada };
+      } catch (e) { /* sem rede: verifica-se outra vez antes de enviar */ }
+    }
+    f.duplicada = dup;
+    if (dup) await gravarLote();
+    if (dup && estado.ecraAtual === "lote" && lote.faturas[lote.faturas.length - 1] === f) mostrarAvisoDuplicada(f);
+  }
+
+  function mostrarAvisoDuplicada(f) {
+    const d = f.duplicada;
+    if (!d || f.naoDuplicada || $("#aviso-dupla")) return;
+    const titulo = d.tipo === "enviada" ? "ESTA FATURA JÁ FOI ENVIADA" : "FATURA REPETIDA";
+    const texto = d.tipo === "enviada" ? `Já foi enviada em ${dataPT(d.data)}.`
+      : d.tipo === "certa" ? `É igual à fatura ${d.n} deste lote.`
+      : `Parece igual à fatura ${d.n} deste lote.`;
+    const el = document.createElement("div");
+    el.className = "alarme-banner"; el.id = "aviso-dupla"; el.setAttribute("role", "alert");
+    el.innerHTML = `<strong>${titulo}</strong><span>${texto}</span>
+      <button type="button" class="botao" id="dupla-apagar">Apagar esta foto</button>
+      <button type="button" class="botao secundario" id="dupla-manter">${d.tipo === "parece" ? "É outra fatura, manter" : "Manter na mesma"}</button>`;
+    ecra.prepend(el);
+    document.body.classList.add("alarme-repetida");
+    if (navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
+    $("#dupla-apagar").addEventListener("click", async () => {
+      const lote = estado.lote;
+      lote.faturas = lote.faturas.filter((x) => x !== f);
+      document.body.classList.remove("alarme-repetida");
+      await gravarLote();
+      mostrar(lote.faturas.length ? "lote" : "inicio");
+    });
+    $("#dupla-manter").addEventListener("click", async () => {
+      f.naoDuplicada = true;
+      document.body.classList.remove("alarme-repetida");
+      el.remove();
+      await gravarLote();
+    });
   }
 
   // ---------- Ecrã do lote: Mais uma página / Outra fatura / Enviar tudo ----------
@@ -411,6 +501,7 @@
         <button type="button" class="botao botao-enviar" id="enviar-tudo">Enviar tudo</button>
       </div>
       <button type="button" class="ligacao" id="tirar-pagina">Apagar a última página</button>`;
+    if (f.duplicada && !f.naoDuplicada) mostrarAvisoDuplicada(f);
     $("#mais-pagina").addEventListener("click", () => { estado.modoPagina = "mais"; ir("digitalizar"); });
     $("#outra-fatura").addEventListener("click", () => novaFatura());
     $("#enviar-tudo").addEventListener("click", () => ir("preparar"));
@@ -505,6 +596,11 @@
         const k = f.nif + "|" + f.numero;
         if (vistas.has(k)) dupla = true;
         else vistas.set(k, f);
+      }
+      // sem n.º no QR: imagem quase igual a uma fatura anterior do lote (a não ser que a pessoa já tenha dito que é outra)
+      if (!dupla && !f.naoDuplicada) {
+        const antes = lote.faturas.slice(0, lote.faturas.indexOf(f));
+        dupla = antes.some((g) => mesmaFatura(f, g) === "parece");
       }
       if (dupla) f.avisos.push({ tipo: "duplicadaLote", texto: "Esta fatura está duas vezes neste lote." });
     }
@@ -634,7 +730,13 @@
       ${repetidas.length ? `
       <div class="alarme-banner" role="alert">
         <strong>ATENÇÃO!</strong>
-        <span>${repetidas.length === 1 ? "Há uma fatura que JÁ FOI ENVIADA." : `Há ${repetidas.length} faturas que JÁ FORAM ENVIADAS.`}</span>
+        <span>${(() => {
+          const env = repetidas.filter((f) => f.avisos.some((a) => a.tipo === "repetida")).length, dup = repetidas.length - env;
+          const partes = [];
+          if (env) partes.push(env === 1 ? "Há uma fatura que JÁ FOI ENVIADA." : `Há ${env} faturas que JÁ FORAM ENVIADAS.`);
+          if (dup) partes.push(dup === 1 ? "Há uma fatura REPETIDA neste lote." : `Há ${dup} faturas REPETIDAS neste lote.`);
+          return partes.join(" ");
+        })()}</span>
         <span>Veja abaixo e escolha o que fazer.</span>
       </div>` : ""}
       <h2>Resumo</h2>
