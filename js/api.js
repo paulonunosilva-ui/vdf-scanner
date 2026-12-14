@@ -2,6 +2,20 @@
    LIGAÇÃO AO SERVIDOR
    Se CONFIG.servidor estiver vazio, usa dados de demonstração (fase 1).
    ===================================================================== */
+// Carrega um ficheiro .js só quando é preciso (uma vez). Usado para as bibliotecas grandes.
+window.carregarScript = (function () {
+  const feitos = {};
+  return function (src) {
+    if (!feitos[src]) feitos[src] = new Promise((ok, falha) => {
+      const s = document.createElement("script");
+      s.src = src; s.async = true;
+      s.onload = () => ok(); s.onerror = () => { delete feitos[src]; falha(new Error("não carregou " + src)); };
+      document.head.appendChild(s);
+    });
+    return feitos[src];
+  };
+})();
+
 (function () {
   "use strict";
 

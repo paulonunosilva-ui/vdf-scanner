@@ -91,7 +91,7 @@
     desenharTipos();
     window.addEventListener("resize", ajustarTela);
 
-    Visao.iniciar().catch(() => {});
+    // o OpenCV só começa a carregar depois de a imagem da câmara aparecer (ver ligarCamara)
     ligarCamara();
   }
 
@@ -412,7 +412,16 @@
   async function tratarFoto(tela, vivo) {
     E.ativo = false;
     clearTimeout(E.timer);
-    mostrarPainel(`<div class="cam-msg"><div class="roda"></div><p>A recortar…</p></div>`);
+    // mostra já a foto tirada, enquanto o recorte (OpenCV) carrega e trabalha
+    mostrarPainel(`<div class="cam-espera"><div class="cam-espera-foto"></div><div class="cam-msg"><div class="roda"></div><p>A recortar…</p></div></div>`);
+    try {
+      const f = Math.min(1, 900 / Math.max(tela.width, tela.height));
+      const v = document.createElement("canvas");
+      v.width = Math.round(tela.width * f); v.height = Math.round(tela.height * f);
+      v.getContext("2d").drawImage(tela, 0, 0, v.width, v.height);
+      const sitio = E.painel.querySelector(".cam-espera-foto");
+      if (sitio) sitio.appendChild(v);
+    } catch (e) {}
     let det, med;
     try {
       await Visao.iniciar();

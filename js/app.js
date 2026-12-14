@@ -255,8 +255,6 @@
 
   // ---------- Ecrã inicial ----------
   ECRAS.inicio = function () {
-    // Começa já a carregar a deteção do papel (OpenCV, ~10 MB), para a câmara abrir pronta
-    setTimeout(() => { try { Visao.iniciar().catch(() => {}); } catch (e) {} }, 300);
     ecra.innerHTML = `
       <button type="button" class="botao botao-principal" id="digitalizar">
         ${ICONES.camara}
@@ -786,6 +784,7 @@
     const botao = $("#guia-pdf");
     botao.disabled = true; botao.textContent = "A preparar…";
     try {
+      if (!window.jspdf) await window.carregarScript("vendor/jspdf.umd.min.js");
       const { jsPDF } = window.jspdf;
       const k = cores();
       const doc = new jsPDF({ unit: "mm", format: "a4" });
@@ -836,6 +835,31 @@
   }
 
   // ---------- Arranque ----------
+  // Confirma o acesso guardado sem fazer esperar. Se entretanto foi desativado, mostra o aviso;
+  // se as firmas mudaram, atualiza-as.
+  async function confirmarEmFundo(codigo, guardado) {
+    let r;
+    try {
+      r = await validarMedindo(codigo);
+      if (r.ok && r.tipo === "colaborador") {
+        const t = await API.entrarComToken(codigo, estado.token);
+        if (!t.ok) { apagar("vdf_sessao_" + codigo); estado.token = null; return ir("pin", true); }
+        r = Object.assign({}, r, { firmas: t.firmas });
+      }
+    } catch (e) { return; }  // sem rede: continua com o guardado (envia mais tarde)
+    if (!r.ok) {
+      apagar("vdf_acesso_" + codigo); apagar("vdf_sessao_" + codigo);
+      if (r.erro === "desativado") return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+      apagar("vdf_codigo");
+      return ecraAviso({ titulo: "Link inválido", texto: `Este link não é válido. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+    }
+    if (!r.firmas || JSON.stringify(r.firmas) === JSON.stringify(guardado.firmas)) return;
+    estado.nome = r.nome || estado.nome;
+    estado.firmas = r.firmas;
+    guardar("vdf_acesso_" + codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
+    if (estado.firma && !r.firmas.some((f) => f.nif === estado.firma.nif)) { estado.firma = null; ir("firmas", true); }
+  }
+
   function lerCodigo() {
     const p = new URLSearchParams(location.search);
     const h = (location.hash || "").replace("#", "").trim().toUpperCase();
@@ -845,7 +869,27 @@
     return /^[A-Z0-9]{8}$/.test(c) ? c : null;
   }
 
+  // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
+  const MEDIR = /[?&]tempos=1/.test(location.search);
+  const TEMPOS = {};
+  function mostrarTempos() {
+    if (!MEDIR) return;
+    const r = document.querySelector(".rodape");
+    if (!r) return;
+    let el = document.getElementById("tempos");
+    if (!el) { el = document.createElement("p"); el.id = "tempos"; el.style.cssText = "font-size:15px;margin:6px 0 0"; r.appendChild(el); }
+    el.textContent = `Abriu em ${TEMPOS.abriu != null ? (TEMPOS.abriu / 1000).toFixed(2) + " s" : "…"}` +
+      ` · servidor: ${TEMPOS.servidor != null ? (TEMPOS.servidor / 1000).toFixed(2) + " s" : "…"}` +
+      (TEMPOS.guardado ? " (abriu sem esperar pelo servidor)" : "");
+  }
+  async function validarMedindo(codigo) {
+    const t = performance.now();
+    try { return await API.validar(codigo); }
+    finally { TEMPOS.servidor = performance.now() - t; mostrarTempos(); }
+  }
+
   function entrou(firmas) {
+    if (TEMPOS.abriu == null) { TEMPOS.abriu = performance.now(); setTimeout(mostrarTempos, 0); }
     estado.firmas = firmas || [];
     if (!estado.semRede) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
     if (!estado.firmas.length) {
@@ -909,8 +953,22 @@
     }
     estado.codigo = codigo;
 
+    // Já entrou antes neste telemóvel: abre logo com o que ficou guardado
+    // e confirma com o servidor em segundo plano (o servidor Google pode demorar 1–4 s a responder).
+    const guardado = ler("vdf_acesso_" + codigo);
+    const sessaoG = ler("vdf_sessao_" + codigo);
+    if (guardado && guardado.firmas && guardado.firmas.length &&
+        (guardado.tipo === "cliente" || (sessaoG && sessaoG.expira > Date.now()))) {
+      estado.tipo = guardado.tipo; estado.nome = guardado.nome;
+      if (sessaoG) estado.token = sessaoG.token;
+      TEMPOS.guardado = true;
+      entrou(guardado.firmas);
+      confirmarEmFundo(codigo, guardado);
+      return;
+    }
+
     let r;
-    try { r = await API.validar(codigo); }
+    try { r = await validarMedindo(codigo); }
     catch (e) {
       // Sem internet: se já entrou antes neste telemóvel, pode fotografar na mesma (envia mais tarde)
       const g = ler("vdf_acesso_" + codigo);

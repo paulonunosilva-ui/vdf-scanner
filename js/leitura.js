@@ -59,7 +59,7 @@
       } catch (e) { /* segue para o jsQR */ }
     }
     // 2) jsQR, na imagem inteira e depois em metades (QR pequeno em página grande)
-    if (!window.jsQR) return null;
+    if (!window.jsQR) { try { await window.carregarScript("vendor/jsQR.js"); } catch (e) { return null; } }
     const tentar = (img) => { const r = window.jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" }); return r && lerTextoQR(r.data); };
     let q = tentar(dados);
     if (q) return q;

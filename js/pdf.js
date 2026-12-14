@@ -26,6 +26,7 @@
   const tamanhoFatura = (f) => f.paginas.reduce((s, p) => s + (p.blob ? p.blob.size : p.dados.byteLength), 0);
 
   async function fazerPdf(faturas) {
+    if (!window.jspdf) await window.carregarScript("vendor/jspdf.umd.min.js");
     const { jsPDF } = window.jspdf;
     let doc = null;
     for (const f of faturas) {
