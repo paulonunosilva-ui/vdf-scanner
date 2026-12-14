@@ -164,7 +164,11 @@ window.carregarScript = (function () {
       const n = dados.anexos.reduce((s, a) => s + a.nFaturas, 0);
       d.emails.push({
         para: "contabilidade@vdf.pt (demonstração)",
-        assunto: `${dados.firma.nome} - NIF ${dados.firma.nif} - ${n} faturas - ${dia}` + (dados.totalPartes > 1 ? ` (${dados.parte} de ${dados.totalPartes})` : ""),
+        assunto: `${dados.firma.nome} - NIF ${dados.firma.nif} - ` +
+          (new Set(dados.anexos.map((a) => a.nif || a.fornecedor)).size === 1
+            ? `${dados.anexos[0].fornecedor}${dados.anexos[0].nif ? ` (NIF ${dados.anexos[0].nif})` : ""} - `
+            : `${dados.anexos.length} fornecedores - `) +
+          `${n} ${n === 1 ? "documento" : "documentos"} - ${dia}` + (dados.totalPartes > 1 ? ` (${dados.parte} de ${dados.totalPartes})` : ""),
         digitalizadoPor: p.nome,
         anexos: dados.anexos.map((a) => ({ nome: a.nome, kb: Math.round(a.base64.length * 0.75 / 1024), nFaturas: a.nFaturas, fornecedor: a.fornecedor })),
         parte: dados.parte, totalPartes: dados.totalPartes

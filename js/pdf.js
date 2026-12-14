@@ -1,9 +1,8 @@
-/* PDFs por fornecedor (feitos no telemóvel) e divisão em e-mails de até 20 MB. */
+/* Um PDF por fatura (feito no telemóvel) e um e-mail por fornecedor (até 20 MB cada). */
 (function () {
   "use strict";
   const LIMITE_EMAIL = 20 * 1024 * 1024;
-  const LIMITE_PDF = 19 * 1024 * 1024;
-
+  
   const semAcentos = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "");
   function parteNome(s) {
     return semAcentos(s).replace(/&/g, "e").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "Sem-nome";
@@ -44,50 +43,56 @@
     return doc.output("blob");
   }
 
-  // Constrói os PDFs: um por fornecedor (dividido em partes se for enorme)
+  // Constrói os PDFs: UM POR FATURA (as páginas da mesma fatura — "Mais uma página" — vão juntas).
   async function construir(firma, faturas, aoProgredir) {
     const grupos = agrupar(faturas);
     const pdfs = [];
+    const usados = new Set();
     let feito = 0;
     for (const g of grupos) {
-      // dividir o fornecedor em blocos que caibam num e-mail
-      const blocos = [[]];
-      let soma = 0;
       for (const f of g.faturas) {
-        const t = tamanhoFatura(f);
-        if (soma + t > LIMITE_PDF && blocos.at(-1).length) { blocos.push([]); soma = 0; }
-        blocos.at(-1).push(f); soma += t;
-      }
-      for (let i = 0; i < blocos.length; i++) {
-        const b = blocos[i];
-        const maisRecente = b.map(dataDe).sort().at(-1);
-        const sufixo = blocos.length > 1 ? `_parte${i + 1}` : "";
-        const nome = `${parteNome(firma.nome)}_${parteNome(g.fornecedor)}_${maisRecente}${sufixo}.pdf`;
-        const blob = await fazerPdf(b);
-        const totais = b.map((f) => f.total).filter((t) => typeof t === "number");
+        const data = dataDe(f);
+        let base = `${parteNome(firma.nome)}_${parteNome(g.fornecedor)}_${data}${f.numero ? "_" + parteNome(f.numero) : ""}`;
+        let nome = base + ".pdf", n = 2;
+        while (usados.has(nome)) nome = `${base}_${n++}.pdf`;
+        usados.add(nome);
+        const blob = await fazerPdf([f]);
         pdfs.push({
           nome, blob, fornecedor: g.fornecedor, nif: g.nif,
-          ids: b.map((f) => f.id),
-          nFaturas: b.length,
-          paginas: b.reduce((s, f) => s + f.paginas.length, 0),
-          datas: [...new Set(b.map(dataDe))].sort(),
-          total: totais.length === b.length ? Math.round(totais.reduce((s, t) => s + t, 0) * 100) / 100 : null,
-          faturas: b.map((f) => ({ nif: f.nif || "", fornecedor: g.fornecedor, numero: f.numero || "", data: f.data || "", total: f.total ?? "" }))
+          chaveFornecedor: g.nif || "nome:" + g.fornecedor,
+          ids: [f.id],
+          nFaturas: 1,
+          paginas: f.paginas.length,
+          datas: [data],
+          total: typeof f.total === "number" ? f.total : null,
+          faturas: [{ nif: f.nif || "", fornecedor: g.fornecedor, numero: f.numero || "", data: f.data || "", total: f.total ?? "", tipoDoc: f.tipoDoc || "" }]
         });
-        feito += b.length;
+        feito++;
         aoProgredir && aoProgredir(feito, faturas.length);
       }
     }
     return pdfs;
   }
 
-  // Junta os PDFs em e-mails de até 20 MB
+  // UM E-MAIL POR FORNECEDOR. Se os PDFs de um fornecedor passarem de 20 MB,
+  // esse fornecedor vai em vários e-mails ("1 de 2", "2 de 2").
+  // Devolve [{ pdfs, parte, totalPartes, fornecedor }]
   function dividirEmEmails(pdfs) {
-    const emails = [[]];
-    let soma = 0;
+    const porFornecedor = new Map();
     for (const p of pdfs) {
-      if (soma + p.blob.size > LIMITE_EMAIL && emails.at(-1).length) { emails.push([]); soma = 0; }
-      emails.at(-1).push(p); soma += p.blob.size;
+      const k = p.chaveFornecedor || p.nif || "nome:" + p.fornecedor;
+      if (!porFornecedor.has(k)) porFornecedor.set(k, []);
+      porFornecedor.get(k).push(p);
+    }
+    const emails = [];
+    for (const lista of porFornecedor.values()) {
+      const blocos = [[]];
+      let soma = 0;
+      for (const p of lista) {
+        if (soma + p.blob.size > LIMITE_EMAIL && blocos.at(-1).length) { blocos.push([]); soma = 0; }
+        blocos.at(-1).push(p); soma += p.blob.size;
+      }
+      blocos.forEach((b, i) => emails.push({ pdfs: b, parte: i + 1, totalPartes: blocos.length, fornecedor: lista[0].fornecedor }));
     }
     return emails;
   }

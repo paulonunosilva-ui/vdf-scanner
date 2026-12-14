@@ -327,7 +327,7 @@
   function analisar(f) {
     const p = Leitura.identificar(f.paginas, estado.firma.nif).then(async (r) => {
       if (r && (!f.nif || r.origem === "qr")) {
-        Object.assign(f, { nif: r.nif, origem: r.origem, numero: r.numero, data: r.data, total: r.total, adquirente: r.adquirente });
+        Object.assign(f, { nif: r.nif, origem: r.origem, numero: r.numero, data: r.data, total: r.total, adquirente: r.adquirente, tipoDoc: r.tipoDoc || f.tipoDoc || null, nomeSugerido: r.nomeSugerido || f.nomeSugerido || null });
         if (estado.lote && estado.lote.faturas.includes(f)) await gravarLote();
       }
       return r;
@@ -571,9 +571,22 @@
         <p>Qual é o nome do fornecedor com o NIF <strong>${formataNif(f.nif)}</strong>? Só pergunto desta vez.</p>
         ${miniaturaDe(f)}
         <label class="rotulo" for="nome-novo">Nome do fornecedor</label>
-        <input class="pesquisa" id="nome-novo" autocomplete="off" enterkeyhint="done">
+        <input class="pesquisa" id="nome-novo" autocomplete="off" enterkeyhint="done" value="${esc(f.nomeSugerido || "")}">
+        <p class="nota-lote" id="nota-nome">${f.nomeSugerido ? "Li este nome no documento. Confirme ou corrija." : "A ler o nome no documento…"}</p>
         <p class="mensagem-erro" id="erro-novo"></p>
         <button type="button" class="botao" id="ok-novo">Continuar</button>`;
+      // sem sugestão ainda: lê o topo do documento e preenche, se a pessoa ainda não escreveu nada
+      const campo = $("#nome-novo");
+      let escreveu = false;
+      campo.addEventListener("input", () => { escreveu = true; });
+      if (!f.nomeSugerido) {
+        Leitura.lerNome(f.paginas[0].blob, f.nif).then((n) => {
+          const nota = document.getElementById("nota-nome");
+          if (!campo.isConnected) return;
+          if (n && !escreveu && !campo.value) { campo.value = n; f.nomeSugerido = n; if (nota) nota.textContent = "Li este nome no documento. Confirme ou corrija."; }
+          else if (nota && !campo.value) nota.textContent = "";
+        });
+      }
       $("#ok-novo").addEventListener("click", () => {
         const nome = $("#nome-novo").value.trim();
         if (nome.length < 2) return ($("#erro-novo").textContent = "Escreva o nome do fornecedor.");
@@ -661,21 +674,21 @@
     carregarCom("A preparar os PDFs…");
     const pdfs = await PDF.construir(estado.firma, lote.faturas, (a, b) => carregarCom(`A preparar os PDFs… (${a} de ${b} faturas)`));
     const emails = PDF.dividirEmEmails(pdfs);
-    window.__ultimoEnvio = { emails: emails.map((e) => e.map((p) => ({ nome: p.nome, kb: Math.round(p.blob.size / 1024), nFaturas: p.nFaturas, paginas: p.paginas }))) };
+    window.__ultimoEnvio = { emails: emails.map((e) => e.pdfs.map((p) => ({ nome: p.nome, kb: Math.round(p.blob.size / 1024), nFaturas: p.nFaturas, paginas: p.paginas, fornecedor: p.fornecedor }))) };
     for (let i = 0; i < emails.length; i++) {
-      carregarCom(emails.length > 1 ? `A enviar… e-mail ${i + 1} de ${emails.length}` : "A enviar…");
+      carregarCom(emails.length > 1 ? `A enviar… e-mail ${i + 1} de ${emails.length} (${emails[i].fornecedor})` : "A enviar…");
       const anexos = [];
-      for (const p of emails[i]) {
+      for (const p of emails[i].pdfs) {
         anexos.push({ nome: p.nome, base64: await paraBase64(p.blob), fornecedor: p.fornecedor, nif: p.nif,
           nFaturas: p.nFaturas, paginas: p.paginas, datas: p.datas, total: p.total, faturas: p.faturas });
       }
       const r = await API.enviar(Object.assign(sessao(), {
         firma: { nome: estado.firma.nome, nif: estado.firma.nif },
-        parte: i + 1, totalPartes: emails.length, anexos
+        parte: emails[i].parte, totalPartes: emails[i].totalPartes, anexos
       }));
       if (!r.ok) return erroEnvio(r.erro, r.mensagem);
       // este e-mail seguiu: estas faturas saem do telemóvel
-      const ids = new Set(emails[i].flatMap((p) => p.ids));
+      const ids = new Set(emails[i].pdfs.flatMap((p) => p.ids));
       lote.faturas = lote.faturas.filter((f) => !ids.has(f.id));
       await gravarLote();
     }

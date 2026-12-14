@@ -113,6 +113,38 @@
     return achados.map((a) => a.nif);
   }
 
+  // Nome do emitente: costuma estar nas primeiras linhas, muitas vezes com "Lda", "S.A.", "Unipessoal"…
+  const SOCIEDADE = /\b(L\.?\s?da|Lda|S\.\s?A\.?|SA|Unipessoal|SGPS|ACE|CRL|E\.?\s?I\.?\s?R\.?\s?L|ENI)\b\.?/i;
+  const NAO_NOME = /fatura|factura|recibo|original|duplicado|cópia|copia|n\.?\s?i\.?\s?f|nipc|contribuinte|morada|telef|tel\.|e-?mail|www\.|http|data|página|pagina|cliente|capital social|conservat|matr[ií]cula|^\s*rua\b|^\s*av\.?\b|\d{4}-\d{3}/i;
+  function nomeNoTexto(texto, nif) {
+    const linhas = String(texto || "").split(/\n/).map((l) => l.replace(/[|_~=*#]+/g, " ").replace(/\s+/g, " ").trim()).filter((l) => l.length >= 3);
+    const limpa = (l) => l.replace(/^[^A-Za-zÀ-ÿ0-9&]+|[^A-Za-zÀ-ÿ0-9.)]+$/g, "").slice(0, 70);
+    const letras = (l) => (l.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+    // 1) linha com forma de sociedade (Lda, S.A., …) nas primeiras 15 linhas
+    for (const l of linhas.slice(0, 15)) if (SOCIEDADE.test(l) && !NAO_NOME.test(l.replace(SOCIEDADE, "")) && letras(l) >= 4) return limpa(l);
+    // 2) linha logo acima da que tem o NIF do emitente
+    if (nif) {
+      const i = linhas.findIndex((l) => l.replace(/[ .]/g, "").includes(nif));
+      for (let j = i - 1; j >= 0 && j >= i - 3; j--) if (letras(linhas[j]) >= 4 && !NAO_NOME.test(linhas[j])) return limpa(linhas[j]);
+    }
+    // 3) primeira linha com texto a sério
+    for (const l of linhas.slice(0, 6)) if (letras(l) >= 5 && letras(l) / l.length > 0.6 && !NAO_NOME.test(l)) return limpa(l);
+    return null;
+  }
+
+  // Lê só o topo da primeira página e devolve uma sugestão de nome (ou null)
+  async function lerNome(blob, nif) {
+    try {
+      const w = await ocr();
+      const { canvas } = await imagemDe(blob, 2000);
+      const topo = document.createElement("canvas");
+      topo.width = canvas.width; topo.height = Math.round(canvas.height * 0.35);
+      topo.getContext("2d").drawImage(canvas, 0, 0);
+      const { data } = await w.recognize(topo);
+      return nomeNoTexto(data.text, nif);
+    } catch (e) { console.warn("OCR nome", e); return null; }
+  }
+
   async function procurarNifOCR(blob, nifFirma) {
     const w = await ocr();
     const { canvas } = await imagemDe(blob, 2000);
@@ -126,7 +158,7 @@
       ({ data } = await w.recognize(canvas));
       nifs = nifsNoTexto(data.text, nifFirma);
     }
-    return nifs.length ? { origem: "ocr", nif: nifs[0], adquirente: null, data: null, numero: null, total: null } : null;
+    return nifs.length ? { origem: "ocr", nif: nifs[0], adquirente: null, data: null, numero: null, total: null, nomeSugerido: nomeNoTexto(data.text, nifs[0]) } : null;
   }
 
   // ---------- Fatura inteira ----------
@@ -140,5 +172,5 @@
     catch (e) { console.warn("OCR", e); return null; }
   }
 
-  window.Leitura = { identificar, procurarQR, lerTextoQR, nifValido, nifsNoTexto, CONSUMIDOR_FINAL };
+  window.Leitura = { identificar, procurarQR, lerTextoQR, nifValido, nifsNoTexto, nomeNoTexto, lerNome, CONSUMIDOR_FINAL };
 })();
