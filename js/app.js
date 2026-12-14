@@ -91,6 +91,7 @@
     mostrarBarraFirma();
     document.body.classList.remove("alarme-repetida");
     estado.ecraAtual = nome;
+    if (estado.atualizacaoPendente && ["inicio", "firmas", "lote", "enviado"].includes(nome)) return estado.atualizacaoPendente();
     ECRAS[nome]();
     window.scrollTo(0, 0);
     ecra.focus({ preventScroll: true });
@@ -1026,7 +1027,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "15";   // igual ao número em sw.js (vdf-scanner-vNN)
+  const VERSAO_APP = "16";   // igual ao número em sw.js (vdf-scanner-vNN)
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
@@ -1166,8 +1167,23 @@
     ir("pin", true);
   }
 
+  // Atualizações: procura a versão nova ao abrir e sempre que a app volta ao ecrã;
+  // quando chega, recarrega sozinha num ecrã seguro (nunca a meio de uma foto ou de um envio).
   try { if ("serviceWorker" in navigator && location.protocol === "https:") {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    const tinhaVersao = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+      const procurar = () => { reg.update().catch(() => {}); };
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") procurar(); });
+      setInterval(procurar, 30 * 60 * 1000);
+    }).catch(() => {});
+    let recarregou = false;
+    const SEGUROS = ["inicio", "firmas", "lote", "enviado", "comoUsar", "pin"];
+    const recarregar = () => { if (!recarregou) { recarregou = true; location.reload(); } };
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!tinhaVersao) return;                  // primeira instalação: nada a recarregar
+      if (SEGUROS.includes(estado.ecraAtual)) return recarregar();
+      estado.atualizacaoPendente = recarregar;   // fica para o próximo ecrã seguro
+    });
   } } catch (e) {}
   arrancar();
 })();
