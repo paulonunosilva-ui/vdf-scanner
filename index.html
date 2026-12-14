@@ -36,6 +36,31 @@
 
   <footer class="rodape">© PNS Technology</footer>
 
+  <script>
+    /* Se a app não arrancar (erro ou cópia antiga guardada), mostra o motivo e um botão para reparar. */
+    (function () {
+      var erros = [];
+      window.addEventListener("error", function (e) {
+        erros.push((e.message || "erro") + " (" + String(e.filename || "").split("/").pop() + ":" + (e.lineno || "") + ")");
+      });
+      function reparar() {
+        var feito = function () { location.reload(); };
+        var p = [];
+        try { if (navigator.serviceWorker) p.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })); } catch (e) {}
+        try { if (window.caches) p.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })); } catch (e) {}
+        try { Promise.all(p).then(feito, feito); } catch (e) { feito(); }
+      }
+      setTimeout(function () {
+        var m = document.getElementById("ecra");
+        if (!m || m.innerHTML.replace(/\s/g, "")) return;
+        var t = erros.join(" | ").replace(/[&<>"]/g, "");
+        m.innerHTML = '<div class="aviso erro"><h2>A app não arrancou</h2><p>Toque no botão para limpar e voltar a abrir.</p>' +
+          '<button type="button" class="botao" id="reparar-app">Reparar e voltar a abrir</button>' +
+          '<p style="font-size:14px;opacity:.7;margin-top:16px;word-break:break-word">' + (t || "sem erro registado") + " · " + navigator.userAgent.replace(/[&<>"]/g, "") + "</p></div>";
+        document.getElementById("reparar-app").onclick = reparar;
+      }, 10000);
+    })();
+  </script>
   <script src="config.js"></script>
   <script src="js/api.js"></script>
   <script src="js/desenhos.js"></script>
