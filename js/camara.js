@@ -413,12 +413,14 @@
     E.ativo = false;
     clearTimeout(E.timer);
     mostrarPainel(`<div class="cam-msg"><div class="roda"></div><p>A recortar…</p></div>`);
-    await Visao.iniciar();
+    let det, med;
+    try {
+      await Visao.iniciar();
+      med = Visao.obterImagem(tela, 1280);
+      det = await Visao.detetar(med, { partes: !!E.partes });
+    } catch (e) { return semVisao(tela); }
 
     const original = tela.getContext("2d").getImageData(0, 0, tela.width, tela.height);
-    // analisar outra vez, com mais detalhe
-    const med = Visao.obterImagem(tela, 1280);
-    const det = await Visao.detetar(med, { partes: !!E.partes });
     const f = tela.width / med.width;
     let cantos = det.cantos ? det.cantos.map((p) => ({ x: p.x * f, y: p.y * f })) : null;
     if (vivo && (!cantos || distanciaQuads(cantos, vivo) > 0.06 * Math.max(tela.width, tela.height))) cantos = vivo;
@@ -432,6 +434,23 @@
     window.__ultimaCaptura = { cantos, largura: tela.width, altura: tela.height, encontrou };
     if (E.partes) E.captura.fantasma = faixaDeBaixo(tela);
     await processarCaptura(true);
+  }
+
+  // O OpenCV não arrancou (telemóvel lento, sem memória…): fica a foto inteira, sem recorte,
+  // para a pessoa poder continuar.
+  function semVisao(tela) {
+    if (!E) return;
+    const f = Math.min(1, 2200 / Math.max(tela.width, tela.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(tela.width * f); c.height = Math.round(tela.height * f);
+    const cx = c.getContext("2d");
+    cx.drawImage(tela, 0, 0, c.width, c.height);
+    const imagem = cx.getImageData(0, 0, c.width, c.height);
+    const cantos = [{ x: 0, y: 0 }, { x: tela.width, y: 0 }, { x: tela.width, y: tela.height }, { x: 0, y: tela.height }];
+    E.captura = { tela, original: null, cantos, encontrou: false, semVisao: true,
+      resultado: { imagem, tipo: c.height / c.width > 2.2 ? "talao" : "fatura", brilho: 128, desfoque: 0, largura: c.width, altura: c.height } };
+    window.__ultimoResultado = { semVisao: true };
+    mostrarRevisao();
   }
 
   function distanciaQuads(a, b) {
@@ -450,7 +469,8 @@
     const cap = E.captura;
     const op = { escolha: E.escolha };
     if (E.partes) { op.tipoFixo = "talao"; if (E.partes.length) op.largura = E.partes[0].imagem.width; }
-    cap.resultado = await Visao.processar(cap.original, cap.cantos, op);
+    try { cap.resultado = await Visao.processar(cap.original, cap.cantos, op); }
+    catch (e) { return semVisao(cap.tela); }
     window.__ultimoResultado = { tipo: cap.resultado.tipo, desfoque: cap.resultado.desfoque, brilho: cap.resultado.brilho, encontrou: cap.encontrou };
 
     if (verificar) {
@@ -511,7 +531,7 @@
         ${pequeno ? `<button type="button" class="botao" data-acao="partes">Fotografar por partes</button>` : ""}
         <button type="button" class="botao ${pequeno ? "secundario" : ""}" data-acao="aceitar">Está bem</button>
         <div class="cam-botoes-lado">
-          <button type="button" class="botao secundario" data-acao="ajustar">Ajustar cantos</button>
+          ${E.captura.semVisao ? "" : `<button type="button" class="botao secundario" data-acao="ajustar">Ajustar cantos</button>`}
           <button type="button" class="botao secundario" data-acao="repetir">Repetir foto</button>
         </div>
         ${talao && !pequeno ? `<button type="button" class="ligacao" data-acao="partes">Talão comprido? Fotografar por partes</button>` : ""}

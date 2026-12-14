@@ -5,27 +5,41 @@
   let worker = null, seq = 0, prontoP = null;
   const pendentes = new Map();
 
+  // Espera no máximo isto pelo OpenCV (descarregar ~10 MB num telemóvel lento) e por cada pedido.
+  const ESPERA_INICIO_MS = 90000, ESPERA_PEDIDO_MS = 30000;
+
+  function falhar(motivo) {
+    try { if (worker) worker.terminate(); } catch (e) {}
+    worker = null; prontoP = null;
+    pendentes.forEach((p) => p.reject(new Error(motivo)));
+    pendentes.clear();
+  }
+
   function iniciar() {
     if (prontoP) return prontoP;
-    prontoP = new Promise((resolve, reject) => {
-      worker = new Worker(URL_WORKER);
+    const p = new Promise((resolve, reject) => {
+      const limite = setTimeout(() => { reject(new Error("demorou")); falhar("demorou"); }, ESPERA_INICIO_MS);
+      try { worker = new Worker(URL_WORKER); } catch (e) { clearTimeout(limite); reject(e); return; }
       worker.onmessage = (e) => {
         const m = e.data;
-        if (m.acao === "pronto") return resolve();
-        const p = pendentes.get(m.id);
-        if (!p) return;
+        if (m.acao === "pronto") { clearTimeout(limite); return resolve(); }
+        if (m.acao === "falhou") { clearTimeout(limite); reject(new Error(m.erro || "falhou")); return falhar("falhou"); }
+        const q = pendentes.get(m.id);
+        if (!q) return;
         pendentes.delete(m.id);
-        m.ok ? p.resolve(m.r) : p.reject(new Error(m.erro));
+        m.ok ? q.resolve(m.r) : q.reject(new Error(m.erro));
       };
-      worker.onerror = (e) => reject(e);
+      worker.onerror = (e) => { clearTimeout(limite); reject(new Error((e && e.message) || "erro no worker")); falhar("erro"); };
     });
-    return prontoP;
+    prontoP = p;
+    return p;
   }
 
   function pedir(acao, dados, transferir) {
     return iniciar().then(() => new Promise((resolve, reject) => {
       const id = ++seq;
-      pendentes.set(id, { resolve, reject });
+      const limite = setTimeout(() => { pendentes.delete(id); reject(new Error("demorou")); }, ESPERA_PEDIDO_MS);
+      pendentes.set(id, { resolve: (r) => { clearTimeout(limite); resolve(r); }, reject: (e) => { clearTimeout(limite); reject(e); } });
       worker.postMessage(Object.assign({ id, acao }, dados), transferir || []);
     }));
   }

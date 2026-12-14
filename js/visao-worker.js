@@ -3,8 +3,12 @@
    Mensagens:  {id, acao: "detetar"|"processar"|"juntar", ...}
    ===================================================================== */
 /* global cv */
-self.Module = { locateFile: (f) => "../vendor/" + f };
-importScripts("../vendor/opencv.js");
+self.Module = {
+  locateFile: (f) => "../vendor/" + f,
+  onAbort: (w) => postMessage({ acao: "falhou", erro: "OpenCV: " + w })
+};
+try { importScripts("../vendor/opencv.js"); }
+catch (e) { postMessage({ acao: "falhou", erro: "OpenCV não carregou: " + (e && e.message) }); }
 
 let pronto = null;
 function esperarOpenCV() {
