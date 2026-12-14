@@ -9,10 +9,10 @@ window.CONFIG = {
   nomeGabinete: "VDF Contabilidade & Fiscalidade",
 
   // Nome curto (ícone do ecrã principal, mensagens)
-  nomeCurto: "VDF",
+  nomeCurto: "PNS",
 
   // Nome da app
-  nomeApp: "VDF Scanner",
+  nomeApp: "PNS Scanner",
 
   // Logotipo: caminho para um ficheiro PNG/SVG (ex.: "logotipo.png").
   // Deixe null para usar as iniciais (nomeCurto) num quadrado com a cor principal.
