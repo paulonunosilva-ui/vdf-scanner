@@ -160,6 +160,8 @@ button, input { font: inherit; color: inherit; }
 .tecla-firma .mes-firma { color: var(--texto); }
 .tecla-firma .mes-firma strong { display: inline; font-size: inherit; }
 
+.data-envio { font-size: 20px; margin-top: 10px; }
+
 /* Contador de faturas do mês */
 .mes-contador:empty { display: none; }
 .mes-contador {

@@ -282,6 +282,9 @@
   // =====================================================================
   const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 
+  const NOMES_MES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+  const diaEMes = (d) => `${+d.slice(8, 10)} de ${NOMES_MES[+d.slice(5, 7) - 1]}`;
+
   // ---------- Contador de faturas do mês (recomeça a 0 em cada mês) ----------
   const mesHoje = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
   function faturasDoMes(f) {
@@ -709,6 +712,7 @@
       }));
       if (!r.ok) return erroEnvio(r.erro, r.mensagem);
       if (r.mes != null) guardarMes(estado.firma.nif, r.mes, r.mesRef);
+      estado.dataEnvio = r.envio || null;   // envio mensal: dia em que seguem para a contabilidade
       // este e-mail seguiu: estas faturas saem do telemóvel
       const ids = new Set(emails[i].pdfs.flatMap((p) => p.ids));
       lote.faturas = lote.faturas.filter((f) => !ids.has(f.id));
@@ -742,6 +746,7 @@
         <h2>Enviado para a ${esc(C.nomeCurto)}</h2>
         <p class="enviado-firma">${esc(estado.firma.nome)}</p>
         <p>${plural(estado.enviadas || 0, "fatura enviada", "faturas enviadas")}, arrumadas por fornecedor.</p>
+        ${estado.dataEnvio ? `<p class="data-envio">A contabilidade recebe-as no dia <strong>${diaEMes(estado.dataEnvio)}</strong>.</p>` : ""}
         ${faturasDoMes(estado.firma) != null ? `<p class="mes-contador">${textoMes(estado.firma)}</p>` : ""}
       </div>
       <button type="button" class="botao" id="mesma">Mesma firma, outras faturas</button>
