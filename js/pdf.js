@@ -51,8 +51,8 @@
     let feito = 0;
     for (const g of grupos) {
       for (const f of g.faturas) {
-        const data = dataDe(f);
-        let base = `${parteNome(firma.nome)}_${parteNome(g.fornecedor)}_${data}${f.numero ? "_" + parteNome(f.numero) : ""}`;
+        const data = f.data || "sem-data";
+        let base = `${parteNome(g.fornecedor)}_${data}${f.numero ? "_" + parteNome(f.numero) : ""}`;
         let nome = base + ".pdf", n = 2;
         while (usados.has(nome)) nome = `${base}_${n++}.pdf`;
         usados.add(nome);
@@ -63,9 +63,9 @@
           ids: [f.id],
           nFaturas: 1,
           paginas: f.paginas.length,
-          datas: [data],
+          datas: f.data ? [f.data] : [],
           total: typeof f.total === "number" ? f.total : null,
-          faturas: [{ nif: f.nif || "", fornecedor: g.fornecedor, numero: f.numero || "", data: f.data || "", total: f.total ?? "", tipoDoc: f.tipoDoc || "" }]
+          faturas: [{ revisao: !!f.revisao, nif: f.nif || "", fornecedor: g.fornecedor, numero: f.numero || "", data: f.data || "", total: f.total ?? "", tipoDoc: f.tipoDoc || "" }]
         });
         feito++;
         aoProgredir && aoProgredir(feito, faturas.length);

@@ -201,6 +201,7 @@ window.carregarScript = (function () {
   const real = {
     validar: (codigo) => chamar("validar", { codigo }),
     entrarComPin: (codigo, pin) => chamar("entrarComPin", { codigo, pin }),
+    alterarPin: (codigo, token, pin, novoPin) => chamar("alterarPin", {codigo, token, pin, novoPin}),
     entrarComToken: (codigo, token) => chamar("entrarComToken", { codigo, token }),
     fornecedores: (d) => chamar("fornecedores", d),
     nomesFornecedores: (d) => chamar("nomesFornecedores", d),

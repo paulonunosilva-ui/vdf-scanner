@@ -8,10 +8,10 @@
   // ---- Afinações ----
   const LADO_DETECAO = 480;        // tamanho da imagem analisada ao vivo
   const LADO_CAPTURA = 2560;       // tamanho máximo da foto trabalhada (chega para 1600 px de largura final, com o QR nítido)
-  const INTERVALO_MS = 110;        // pausa entre análises ao vivo
+  const INTERVALO_MS = 75;        // pausa entre análises ao vivo
   const MOVIMENTO_MAX = 0.02;      // quanto os cantos podem mexer (fração da foto)
-  const VERDE_APOS_MS = 300;       // parado durante… fica verde
-  const AUTO_APOS_MS = 500;       // parado durante… tira a foto
+  const VERDE_APOS_MS = 170;       // parado durante… fica verde
+  const AUTO_APOS_MS = 340;       // parado durante… tira a foto
   const FALHA_MS = 350;
   const MUDOU_MIN = 0.06;          // um canto mexeu mais do que isto (fração da imagem): é outra folha
   let ultimoContorno = null;       // contorno da última folha fotografada
@@ -30,7 +30,7 @@
   // ------------------------------------------------------------------
   // Abrir / fechar
   // ------------------------------------------------------------------
-  function abrir(opcoes) {
+  function abrir(opcoes, modo) {
     fechar();
     E = {
       op: opcoes,
@@ -69,6 +69,7 @@
         <div class="cam-dicas"><div class="cam-dica">A preparar a câmara…</div><div class="cam-dica2" hidden></div></div>
         <div class="cam-flash"></div>
       </div>
+      <button class="cam-nativa" type="button" data-acao="nativa">Usar câmara do telemóvel</button>
       <div class="cam-baixo">
         <div class="cam-tipos" role="group" aria-label="Tipo de documento">
           <button type="button" data-tipo="fatura">Fatura</button>
@@ -92,7 +93,10 @@
     desenharTipos();
     window.addEventListener("resize", ajustarTela);
 
-    // o OpenCV só começa a carregar depois de a imagem da câmara aparecer (ver ligarCamara)
+    Visao.iniciar().catch(() => {});
+    if (modo === "nativa" || (!modo && /SamsungBrowser/i.test(navigator.userAgent))) {
+      return semCamaraAoVivo(false, true);
+    }
     ligarCamara();
   }
 
@@ -124,6 +128,8 @@
   }
 
   const ACOES = {
+    nativa: () => { if (!E.aCapturar) { abrir(E.op, "nativa"); E.input.click(); } },
+    direta: () => abrir(E.op, "direta"),
     fechar: () => { const c = E.op.aoCancelar; fechar(); c && c(); },
     disparar: () => capturar("mao"),
     luz: alternarLuz,
@@ -135,7 +141,8 @@
     maisParte: () => { E.captura = null; voltarAoVivo(); },
     terminarTalao: () => terminarTalao(),
     repetirParte: () => { E.partes.pop(); atualizarFantasma(); E.captura = null; esquecerFoto(); voltarAoVivo(); },
-    escolherFicheiro: () => E.input.click(),
+    galeria: () => { E.input.removeAttribute("capture"); E.input.click(); },
+    escolherFicheiro: () => { E.input.setAttribute("capture","environment"); E.input.click(); },
     cantosPronto: () => aplicarCantos(),
     cantosCancelar: () => mostrarRevisao()
   };
@@ -155,30 +162,41 @@
   async function ligarCamara() {
     const sessao = E;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return semCamaraAoVivo();
-    try {
+    let expirou = false, limite;
+    const iniciarVideo = async () => {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } }
+        audio: false, video: { facingMode: {ideal:"environment"}, width:{ideal:2048}, height:{ideal:1536} }
       });
-      if (E !== sessao) return stream.getTracks().forEach(t => t.stop());
-      E.stream = stream;
+      if (expirou || E !== sessao) return stream.getTracks().forEach(t => t.stop());
+      sessao.stream = stream;
+      const v = sessao.video, track = sessao.track = stream.getVideoTracks()[0];
+      v.muted = true;
+      v.playsInline = true;
+      v.srcObject = stream;
+      await v.play();
+      while (!expirou && E === sessao && (v.readyState < 2 || !v.videoWidth || !v.videoHeight)) {
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+    };
+    try {
+      await Promise.race([iniciarVideo(), new Promise((_, rejeitar) => {
+        limite = setTimeout(() => rejeitar(new Error("Sem imagem")), 6500);
+      })]);
     } catch (e) {
+      expirou = true;
       if (E !== sessao) return;
-      return semCamaraAoVivo(e && e.name === "NotAllowedError");
-    }
-    if (!E) { return; }
-    E.track = E.stream.getVideoTracks()[0];
-    try { await E.track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) {}
+      if (E.stream) E.stream.getTracks().forEach(t => t.stop());
+      E.stream = null;
+      E.video.srcObject = null;
+      return semCamaraAoVivo(e.name === "NotAllowedError");
+    } finally { clearTimeout(limite); }
     if (E !== sessao) return;
     try {
       const cap = E.track.getCapabilities ? E.track.getCapabilities() : {};
       if (cap.torch) E.el.querySelector(".cam-luz").hidden = false;
-    } catch (e) {}
-    E.video.srcObject = E.stream;
-    try { await E.video.play(); } catch (e) {}
-    if (E !== sessao) return;
-    if (E.video.readyState < 2) await new Promise(r => E.video.addEventListener("loadeddata", r, { once: true }));
-    if (E !== sessao) return;
+      if (cap.focusMode && cap.focusMode.includes("continuous"))
+        E.track.applyConstraints({advanced:[{focusMode:"continuous"}]}).catch(()=>{});
+    } catch(e) {}
     E.aoVivo = true;
     E.el.querySelector(".cam-disparo").disabled = false;
     ajustarTela();
@@ -189,21 +207,25 @@
     ciclo();
   }
 
-  function semCamaraAoVivo(recusada) {
+  function semCamaraAoVivo(recusada, nativa) {
+    E.el.querySelector(".cam-nativa").hidden = true;
     E.aoVivo = false;
     E.el.classList.add("sem-video");
     mostrarPainel(`
       <div class="cam-msg">
-        <h2>${recusada ? "A câmara não foi autorizada" : "Câmara ao vivo indisponível"}</h2>
+        <h2>${nativa ? "Fotografar documento" : recusada ? "A câmara não foi autorizada" : "Câmara ao vivo indisponível"}</h2>
         <p>${recusada ? "Pode autorizar a câmara nas definições do navegador. Entretanto, use a câmara normal do telemóvel." : "Neste telemóvel vamos usar a câmara normal."}</p>
         <p>Fotografe a fatura de cima, com boa luz, e com a folha inteira na foto.</p>
       </div>
       <div class="cam-botoes">
         <button type="button" class="botao" data-acao="escolherFicheiro">Tirar fotografia</button>
+        <button type="button" class="botao secundario" data-acao="galeria">Escolher da galeria</button>
+        <button type="button" class="botao secundario" data-acao="direta">Tentar digitalização automática</button>
       </div>`);
   }
 
   async function aoEscolherFicheiro() {
+    const sessao = E;
     const f = E.input.files && E.input.files[0];
     E.input.value = "";
     if (!f) return;
@@ -213,8 +235,12 @@
       try { fonte = await createImageBitmap(f, { imageOrientation: "from-image" }); }
       catch (e) { fonte = new Image(); fonte.src = URL.createObjectURL(f); await fonte.decode(); }
       const tela = paraTela(fonte, LADO_CAPTURA);
+      if (fonte.close) fonte.close();
+      else URL.revokeObjectURL(fonte.src);
+      if (E !== sessao) return;
       await tratarFoto(tela, null);
     } catch (e) {
+      if (E !== sessao) return;
       console.error(e);
       mostrarPainel(`<div class="cam-msg"><h2>Não foi possível abrir a foto</h2></div>
         <div class="cam-botoes"><button type="button" class="botao" data-acao="escolherFicheiro">Tentar outra vez</button></div>`);
@@ -296,7 +322,7 @@
     const ocupa = Math.max(lados.w, lados.h);
     let movimento = 0;
     for (const h of E.historico) {
-      if (agora - h.t > 700) continue;
+      if (agora - h.t > 420) continue;
       for (let i = 0; i < 4; i++) movimento = Math.max(movimento, Math.hypot(h.q[i].x - q[i].x, h.q[i].y - q[i].y));
     }
 
@@ -319,7 +345,7 @@
       return dica(E.partes ? "Puxe o talão para a parte seguinte" : "Esta já está. Ponha a seguinte ou carregue no botão redondo");
     }
     E.contornoAtual = q;
-    if (E.estavelDesde == null) E.estavelDesde = agora;
+    if (E.estavelDesde == null) E.estavelDesde = Math.max(agora - 140, E.historico[E.historico.length - 3].t);
     const parado = agora - E.estavelDesde;
     desenharContorno(q, parado >= VERDE_APOS_MS ? "verde" : "amarelo");
     dica(parado >= VERDE_APOS_MS ? "Não mexa…" : "Segure firme");
@@ -414,7 +440,7 @@
   async function capturar(origem) {
     if (!E || E.aCapturar || !E.painel.hidden || (origem === "auto" && !quatro(E.ultimaDet))) return;
     const sessao = E;
-    if (!E.aoVivo) return E.input.click();
+    if (!E.aoVivo) { semCamaraAoVivo(false, true); return ACOES.escolherFicheiro(); }
     if (E.video.readyState < 2) return;
     E.aCapturar = true;
     E.ativo = false;
@@ -430,7 +456,7 @@
     const doVideo = paraTela(E.video, LADO_CAPTURA);
     // vídeo fraco (muitos Android dão só 1920×1080): tira uma foto a sério, com a resolução da câmara,
     // para o código QR ficar legível. Se demorar ou falhar, fica a imagem do vídeo.
-    const alta = await fotoAltaResolucao();
+    const alta = await Promise.race([fotoAltaResolucao(), new Promise(resolve => setTimeout(()=>resolve(null), 1200))]);
     if (E !== sessao) return;
     const tela = alta || doVideo;
     // contorno ao vivo, para usar se a nova análise falhar (só se a imagem tiver a mesma forma do vídeo)
@@ -486,12 +512,15 @@
       const sitio = E.painel.querySelector(".cam-espera-foto");
       if (sitio) sitio.appendChild(v);
     } catch (e) {}
+    const sessao = E;
     let det, med;
     try {
-      await Visao.iniciar();
+      await Promise.race([Visao.iniciar(), new Promise((_,fail)=>setTimeout(()=>fail(new Error("demorou")),6000))]);
+      if (E !== sessao) return;
       med = Visao.obterImagem(tela, 1280);
       det = await Visao.detetar(med, { partes: !!E.partes });
-    } catch (e) { return semVisao(tela); }
+    } catch (e) { if (E === sessao) semVisao(tela); return; }
+    if (E !== sessao) return;
 
     const original = tela.getContext("2d").getImageData(0, 0, tela.width, tela.height);
     const f = tela.width / med.width;
@@ -543,7 +572,8 @@
     const op = { escolha: E.escolha };
     if (E.partes) { op.tipoFixo = "talao"; if (E.partes.length) op.largura = E.partes[0].imagem.width; }
     try { cap.resultado = await Visao.processar(cap.original, cap.cantos, op); }
-    catch (e) { return semVisao(cap.tela); }
+    catch (e) { if (E && E.captura === cap) semVisao(cap.tela); return; }
+    if (!E || E.captura !== cap) return;
     window.__ultimoResultado = { tipo: cap.resultado.tipo, desfoque: cap.resultado.desfoque, brilho: cap.resultado.brilho, encontrou: cap.encontrou };
 
     if (verificar) {
@@ -818,7 +848,7 @@
   }
 
   function voltarAoVivo() {
-    if (!E.aoVivo) return E.input.click();
+    if (!E.aoVivo) { semCamaraAoVivo(false, true); return ACOES.escolherFicheiro(); }
     E.painel.hidden = true;
     E.painel.innerHTML = "";
     E.historico = []; E.estavelDesde = null;

@@ -199,9 +199,55 @@
       <div class="lista-firmas">
         ${estado.firmas.map((f, i) => teclaFirma(f, i)).join("")}
       </div>`;
+    opcaoPin();
     ligarTeclasFirma(estado.firmas);
     marcarPendentes();
   };
+
+  function opcaoPin() {
+    if (estado.tipo !== "cliente" || API.modoDemo || !estado.token) return;
+    const abrir = document.createElement("button");
+    abrir.type = "button";
+    abrir.className = "botao secundario botao-medio";
+    abrir.textContent = "Alterar PIN";
+    ecra.appendChild(abrir);
+    abrir.onclick = () => {
+      const voltar = estado.ecraAtual;
+      const campo = (nome, rotulo) => `<label>${rotulo}<input class="pesquisa" name="${nome}" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" required autocomplete="${nome === 'atual' ? 'current-password' : 'new-password'}"></label>`;
+      ecra.innerHTML = `<h2>Alterar PIN</h2><form id="mudar-pin">
+        ${campo("atual","PIN atual")}${campo("novo","Novo PIN de 4 algarismos")}${campo("repetir","Repita o novo PIN")}
+        <p role="alert" class="mensagem-erro"></p><button class="botao" type="submit">Guardar PIN</button>
+        <button class="botao secundario" type="button">Cancelar</button></form>`;
+      const form = $("#mudar-pin"), msg = form.querySelector("p");
+      form.querySelector('[type=button]').onclick = () => mostrar(voltar);
+      form.onsubmit = async ev => {
+        ev.preventDefault();
+        if (form.dataset.busy) return;
+        const {atual, novo, repetir} = form.elements;
+        if (novo.value !== repetir.value) { msg.textContent = "Os novos PIN não coincidem."; return; }
+        if (novo.value === atual.value) { msg.textContent = "Escolha um PIN diferente."; return; }
+        form.dataset.busy = "1";
+        form.querySelectorAll("button").forEach(b=>b.disabled=true);
+        msg.textContent = "A guardar…";
+        try {
+          const r = await API.alterarPin(estado.codigo, estado.token, atual.value, novo.value);
+          if (r.ok && r.token) {
+            estado.token = r.token;
+            form.reset();
+            if (form.isConnected) mostrar(voltar);
+            avisoNoEcra("PIN alterado. Use o novo PIN na próxima entrada.");
+            return;
+          }
+          msg.textContent = ({pin:"PIN atual incorreto.", bloqueado:"Tente novamente dentro de 15 minutos.", acesso:"Sessão expirada. Volte a abrir o link.", acao:"O servidor precisa da versão 4.2."})[r.erro] || "Não foi possível alterar o PIN.";
+        } catch(e) { msg.textContent = "Sem confirmação. Volte a abrir o link e verifique o novo PIN."; }
+        finally {
+          atual.value = "";
+          delete form.dataset.busy;
+          form.querySelectorAll("button").forEach(b=>b.disabled=false);
+        }
+      };
+    };
+  }
 
   function teclaFirma(f, i) {
     return `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(f.nome)}</strong><span>NIF ${esc(formataNif(f.nif))}</span>${faturasDoMes(f) != null ? `<span class="mes-firma">${textoMes(f)}</span>` : ""}</button>`;
@@ -269,6 +315,7 @@
       <p class="frase">${esc(C.fraseInicial)}</p>
       <button type="button" class="botao secundario botao-medio" id="como-usar">Como usar</button>
       ${API.modoDemo ? `<p class="demo">Modo de demonstração — ainda sem ligação ao servidor.</p>` : ""}`;
+    opcaoPin();
     $("#digitalizar").addEventListener("click", () => novaFatura());
     $("#como-usar").addEventListener("click", () => ir("comoUsar"));
     const n = estado.lote ? estado.lote.faturas.length : 0;
@@ -412,7 +459,7 @@
     if (f.origem === "qr") t = `✓ Código QR lido: NIF ${formataNif(f.nif)}${f.numero ? " · n.º " + esc(f.numero) : ""}`;
     else if (f.origem === "ocr" && f.nif) t = `Sem código QR · NIF lido no texto: ${formataNif(f.nif)}`;
     else if (f.lida === false) t = "A ler o código QR…";
-    else if (f.lida) t = "⚠ Não consegui ler o código QR nem o NIF desta fatura.";
+    else if (f.lida) t = "Pode enviar a foto. A contabilidade verifica os dados.";
     else return "";
     if (MEDIR) {
       const lote = estado.lote, i = lote ? lote.faturas.indexOf(f) : -1;
@@ -543,11 +590,28 @@
         ${cheio ? `<p class="nota-lote">Chegou ao máximo de ${MAX_FATURAS} faturas. Envie estas primeiro.</p>` : ""}
         <button type="button" class="botao botao-enviar" id="enviar-tudo">Enviar tudo</button>
       </div>
+      <button type="button" class="ligacao" id="editar-opcional">Corrigir dados da última foto (opcional)</button>
       <button type="button" class="ligacao" id="tirar-pagina">Apagar a última página</button>`;
     const dupla = lote.faturas.find((x) => x.duplicada && !x.naoDuplicada);
     if (dupla) mostrarAvisoDuplicada(dupla);
     $("#mais-pagina").addEventListener("click", () => { estado.modoPagina = "mais"; ir("digitalizar"); });
     $("#outra-fatura").addEventListener("click", () => novaFatura());
+    $("#editar-opcional").onclick = async () => {
+      const botao = $("#editar-opcional");
+      botao.disabled = true;
+      try {
+        await estado.analises.get(f.id);
+        if (!botao.isConnected || estado.ecraAtual !== "lote") return;
+        const dados = await confirmarDocumento(f, {});
+        if (estado.ecraAtual !== "lote") return;
+        if (dados) {
+          Object.assign(f,dados,{manual:true, rever:false, revisao:!dados.nif});
+          delete f.decisao;
+          await gravarLote();
+        }
+        mostrar("lote");
+      } finally { botao.disabled = false; }
+    };
     $("#enviar-tudo").addEventListener("click", () => ir("preparar"));
     $("#tirar-pagina").addEventListener("click", async () => {
       const b = $("#tirar-pagina");
@@ -595,11 +659,22 @@
     for (const f of [...lote.faturas]) {
       if (f.nif === firma) { f.nif = ""; f.fornecedor = ""; f.manual = false; }
       if (nomes[f.nif]) f.fornecedor = nomes[f.nif];
-      if (!f.rever && f.data && f.tipoDoc && ((f.manual && (f.nif || ["RG","RC"].includes(f.tipoDoc))) || (f.origem === "qr" && nomes[f.nif]))) continue;
+      if (!f.rever) {
+        const d = new Date(f.data + "T00:00:00Z");
+        if (!f.data || !Number.isFinite(d.getTime()) || d.toISOString().slice(0,10) !== f.data) f.data = "";
+        if (!f.manual && f.origem !== "qr") {
+          if ((f.candidatos || []).length !== 1) f.nif = "";
+          f.data = ""; f.tipoDoc = "";
+        }
+        f.fornecedor = nomes[f.nif] || (f.manual && f.fornecedor) || "Por identificar";
+        f.revisao = !f.data || !f.tipoDoc || !f.nif || f.fornecedor === "Por identificar" || (!f.manual && f.origem !== "qr");
+        continue;
+      }
+      f.rever = false;
       const dados = await confirmarDocumento(f, nomes);
       if (!dados) return ir("lote", true);
       delete f.decisao;
-      Object.assign(f, dados, { manual: true, rever: false });
+      Object.assign(f, dados, { manual: true, rever: false, revisao: !dados.nif });
       await gravarLote();
     }
 
@@ -637,6 +712,8 @@
       }
     }
     await gravarLote();
+    if (estado.ecraAtual !== "preparar" || estado.lote !== lote) return;
+    if (!lote.faturas.some(f => f.avisos.length)) return ir("envio", true);
     ir("resumo", true);
   }
 
@@ -684,7 +761,7 @@
       function preencher() {
         const n = numero();
         nome.readOnly = !!nomes[n];
-        nome.value = nomes[n] || (n === (f.nif || "") ? (f.nif && f.fornecedor || f.nomeSugerido || "") : "");
+        nome.value = nomes[n] || (n === (f.nif || "") ? (f.nif && f.fornecedor !== "Por identificar" && f.fornecedor || f.nomeSugerido || "") : "");
         nota.textContent = nomes[n] ? "Nome da folha Fornecedores. Pode escolher outro NIF." :
           "Confirme o NIF e o nome antes de guardar um novo fornecedor.";
         erro.textContent = "";
@@ -885,7 +962,7 @@
         <div class="visto">✓</div>
         <h2>Enviado para a ${esc(C.nomeCurto)}</h2>
         <p class="enviado-firma">${esc(estado.firma.nome)}</p>
-        <p>${plural(estado.enviadas || 0, "fatura enviada", "faturas enviadas")}, arrumadas por fornecedor.</p>
+        <p>${plural(estado.enviadas || 0, "fatura enviada", "faturas enviadas")}.</p>
         ${estado.dataEnvio ? `<p class="data-envio">A contabilidade recebe-as no dia <strong>${diaEMes(estado.dataEnvio)}</strong>.</p>` : ""}
         ${faturasDoMes(estado.firma) != null ? `<p class="mes-contador">${textoMes(estado.firma)}</p>` : ""}
       </div>
@@ -915,9 +992,9 @@
   // ---------- Como usar ----------
   const PASSOS = [
     "Ponha a fatura numa mesa, com boa luz. Os talões ficam melhor em cima de uma superfície escura.",
-    "Carregue em Digitalizar fatura e aponte de cima. Quando o contorno ficar verde, a foto é tirada sozinha.",
+    "Carregue em Digitalizar fatura e aponte de cima. No Samsung Internet, escolha Tirar fotografia e use a câmara do telemóvel. Na digitalização automática, mantenha a folha parada até a foto ser tirada.",
     "Veja se ficou bem. Se for preciso, arraste os cantos. Para faturas com várias folhas, carregue em Mais uma página. Para outra fatura, carregue em Outra fatura.",
-    "Carregue em Enviar tudo. Pronto, a VDF já recebeu, arrumado por fornecedor."
+    "Carregue em Enviar tudo. Se faltarem dados, a contabilidade verifica a foto."
   ].map((t) => t.replace(/\bVDF\b/g, C.nomeCurto));
 
   ECRAS.comoUsar = function () {
@@ -1030,7 +1107,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "1.8"; // cache v18
+  const VERSAO_APP = "2.0"; // cache v20
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
