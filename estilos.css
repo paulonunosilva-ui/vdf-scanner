@@ -433,3 +433,7 @@ body.alarme-repetida footer, body.alarme-repetida footer * { color: #fff !import
 .cam-espera { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .cam-espera-foto canvas { display: block; max-width: 100%; max-height: 55vh; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.25); opacity: .85; }
 .cam-espera .cam-msg { padding: 0; }
+
+#mudar-pin label {display:block;margin:16px 0;font-weight:600}
+#mudar-pin input {display:block;margin-top:6px;letter-spacing:.35em}
+.cam-nativa {display:block;margin:5px auto;padding:10px 14px;border:0;border-radius:12px;background:#fff;color:#152a45;font-size:16px;font-weight:700}

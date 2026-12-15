@@ -2,7 +2,7 @@
    Ao publicar uma versão nova, aumente o número em VERSAO.
    A app abre com a cópia guardada; a versão nova chega em segundo plano e fica ativa na abertura seguinte.
    IMPORTANTE: sem mudar VERSAO, os telemóveis continuam com a versão antiga. */
-const VERSAO = "vdf-scanner-v18-pin1";
+const VERSAO = "vdf-scanner-v20-fornecedor-data";
 // As bibliotecas (vendor/) ficam numa cópia à parte, que não se apaga a cada versão nova.
 const BIBLIOTECAS = "vdf-scanner-bibliotecas-1";
 const FICHEIROS = [
