@@ -97,6 +97,7 @@
     ecra.focus({ preventScroll: true });
   }
   window.addEventListener("popstate", (e) => {
+    if (!API.modoDemo && !estado.token) return;
     const nome = e.state && e.state.ecra;
     if (!nome || !ECRAS[nome] || ["pin", "carregar", "preparar", "envio"].includes(nome)) return;
     if (nome === "firmas") estado.firma = null;
@@ -136,13 +137,13 @@
     </div>`;
   }
 
-  // ---------- PIN (colaboradores) ----------
+  // ---------- PIN (clientes e colaboradores) ----------
   ECRAS.pin = function () {
     let pin = "";
     ecra.innerHTML = `
       <div class="centro">
         <span class="icone-grande" style="color:var(--primaria);width:56px;height:56px;display:block;margin:0 auto 8px">${ICONES.cadeado}</span>
-        <h2>Olá, ${esc(estado.nome)}.<br>Escreva o seu PIN</h2>
+        <h2>Escreva o seu PIN</h2>
       </div>
       <div class="pin-pontos" aria-live="polite">${"<i></i>".repeat(4)}</div>
       <p class="mensagem-erro" id="erro-pin" role="alert"></p>
@@ -170,13 +171,15 @@
       erro.textContent = "A verificar…";
       try {
         const r = await API.entrarComPin(estado.codigo, pin);
-        if (r.ok) {
-          guardar("vdf_sessao_" + estado.codigo, { token: r.token, expira: Date.now() + HORAS_PIN * 3600e3 });
+        if (r.ok && r.token && Array.isArray(r.firmas)) {
+          estado.nome = r.nome || "";
+          if (estado.tipo === "colaborador") guardar("vdf_sessao_" + estado.codigo, { token: r.token, expira: Date.now() + HORAS_PIN * 3600e3 });
           estado.token = r.token;
           entrou(r.firmas);
           return;
         }
         if (r.erro === "desativado") return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
+        if (r.erro === "semPin") return ecraAviso({ titulo: "PIN por atribuir", texto: "Peça o PIN ao gabinete e volte a abrir o link.", contactos: true });
         erro.textContent = r.erro === "bloqueado" ? "Demasiadas tentativas. Tente mais tarde." : "PIN errado. Tente outra vez.";
       } catch (ex) {
         erro.textContent = "Sem internet. Tente outra vez.";
@@ -300,7 +303,7 @@
   // atualiza o número na firma escolhida e na lista guardada
   function guardarMes(nif, n, mesRef) {
     [estado.firma, ...(estado.firmas || [])].forEach((f) => { if (f && f.nif === nif) { f.mes = n; f.mesRef = mesRef; } });
-    if (estado.codigo && estado.firmas) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
+    if (estado.tipo === "colaborador" && estado.codigo && estado.firmas) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
   }
   function mostrarMes() {
     const el = $("#mes-contador");
@@ -1013,47 +1016,16 @@
   }
 
   // ---------- Arranque ----------
-  // Confirma o acesso guardado sem fazer esperar. Se entretanto foi desativado, mostra o aviso;
-  // se as firmas mudaram, atualiza-as.
-  async function confirmarEmFundo(codigo, guardado) {
-    let r;
-    try {
-      r = await validarMedindo(codigo);
-      if (r.ok && r.tipo === "colaborador") {
-        const t = await API.entrarComToken(codigo, estado.token);
-        if (!t.ok) { apagar("vdf_sessao_" + codigo); estado.token = null; return ir("pin", true); }
-        r = Object.assign({}, r, { firmas: t.firmas });
-      }
-    } catch (e) { return; }  // sem rede: continua com o guardado (envia mais tarde)
-    if (!r.ok) {
-      apagar("vdf_acesso_" + codigo); apagar("vdf_sessao_" + codigo);
-      if (r.erro === "desativado") return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
-      apagar("vdf_codigo");
-      return ecraAviso({ titulo: "Link inválido", texto: `Este link não é válido. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
-    }
-    if (!r.firmas || JSON.stringify(r.firmas) === JSON.stringify(guardado.firmas)) return;
-    estado.nome = r.nome || estado.nome;
-    estado.firmas = r.firmas;
-    guardar("vdf_acesso_" + codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
-    if (estado.firma && !r.firmas.some((f) => f.nif === estado.firma.nif)) { estado.firma = null; ir("firmas", true); return; }
-    if (estado.firma) {
-      const nova = r.firmas.find((f) => f.nif === estado.firma.nif);
-      Object.assign(estado.firma, { mes: nova.mes, mesRef: nova.mesRef });
-      mostrarMes();
-    }
-    ecra.querySelectorAll(".tecla-firma[data-i]").forEach((b) => {
-      const f = r.firmas.find((x) => b.textContent.replace(/\s/g, "").includes(x.nif));
-      const s = b.querySelector(".mes-firma");
-      if (f && s) s.innerHTML = textoMes(f);
-    });
-  }
+  window.addEventListener("pageshow", e => {
+    if (e.persisted && estado.tipo === "cliente" && !API.modoDemo) location.reload();
+  });
 
   function lerCodigo() {
     const p = new URLSearchParams(location.search);
     const h = (location.hash || "").replace("#", "").trim().toUpperCase();
     let c = (p.get("c") || (/^[A-Z0-9]{8}$/.test(h) ? h : "")).trim().toUpperCase();
-    if (c) guardar("vdf_codigo", c);
-    else c = ler("vdf_codigo") || "";   // aberto pelo ícone do ecrã principal (Android)
+    if (c && /^[A-Z0-9]{8}$/.test(c)) guardar("vdf_codigo", c);
+    else if (!c && !p.has("c") && (API.modoDemo || matchMedia("(display-mode: standalone)").matches || navigator.standalone)) c = ler("vdf_codigo") || "";   // aberto pelo ícone do ecrã principal (Android)
     return /^[A-Z0-9]{8}$/.test(c) ? c : null;
   }
 
@@ -1080,7 +1052,7 @@
   function entrou(firmas) {
     if (TEMPOS.abriu == null) { TEMPOS.abriu = performance.now(); setTimeout(mostrarTempos, 0); }
     estado.firmas = firmas || [];
-    if (!estado.semRede) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
+    if (estado.tipo === "colaborador" && !estado.semRede) guardar("vdf_acesso_" + estado.codigo, { tipo: estado.tipo, nome: estado.nome, firmas: estado.firmas });
     if (!estado.firmas.length) {
       return ecraAviso({ titulo: "Ainda não tem firmas associadas", texto: `Contacte a ${C.nomeCurto}.`, contactos: true, erro: true });
     }
@@ -1145,32 +1117,16 @@
     }
     estado.codigo = codigo;
 
-    // Já entrou antes neste telemóvel: abre logo com o que ficou guardado
-    // e confirma com o servidor em segundo plano (o servidor Google pode demorar 1–4 s a responder).
-    const guardado = ler("vdf_acesso_" + codigo);
-    const sessaoG = ler("vdf_sessao_" + codigo);
-    if (guardado && guardado.firmas && guardado.firmas.length &&
-        (guardado.tipo === "cliente" || (sessaoG && sessaoG.expira > Date.now()))) {
-      estado.tipo = guardado.tipo; estado.nome = guardado.nome;
-      if (sessaoG) estado.token = sessaoG.token;
-      TEMPOS.guardado = true;
-      entrou(guardado.firmas);
-      confirmarEmFundo(codigo, guardado);
-      return;
+    estado.token = null;
+    const antigo = ler("vdf_acesso_" + codigo);
+    if (antigo && antigo.tipo === "cliente") {
+      apagar("vdf_acesso_" + codigo);
+      apagar("vdf_sessao_" + codigo);
     }
-
     let r;
     try { r = await validarMedindo(codigo); }
     catch (e) {
-      // Sem internet: se já entrou antes neste telemóvel, pode fotografar na mesma (envia mais tarde)
-      const g = ler("vdf_acesso_" + codigo);
-      const sessao = ler("vdf_sessao_" + codigo);
-      if (g && (g.tipo === "cliente" || (sessao && sessao.expira > Date.now()))) {
-        estado.tipo = g.tipo; estado.nome = g.nome; estado.semRede = true;
-        if (sessao) estado.token = sessao.token;
-        return entrou(g.firmas);
-      }
-      return ecraAviso({ titulo: "Sem internet", texto: "Verifique a ligação e tente outra vez.", botao: { texto: "Tentar outra vez", acao: arrancar } });
+      return ecraAviso({ titulo: "Sem ligação ao servidor", texto: "Ligue-se à internet para validar o acesso.", botao: { texto: "Tentar outra vez", acao: arrancar } });
     }
     if (!r.ok) {
       if (r.erro === "desativado") return ecraAviso({ titulo: `Acesso desativado. Contacte a ${C.nomeCurto}.`, erro: true, contactos: true });
@@ -1180,7 +1136,12 @@
     estado.tipo = r.tipo;
     estado.nome = r.nome;
 
-    if (r.tipo === "cliente") return entrou(r.firmas);
+    if (r.tipo === "cliente") {
+      if (API.modoDemo) return entrou(r.firmas);
+      apagar("vdf_sessao_" + codigo);
+      if (!r.precisaPin) return ecraAviso({ titulo: "A aguardar atualização do servidor", texto: "O acesso de clientes exige PIN. Contacte o gabinete.", contactos: true, botao: { texto: "Tentar outra vez", acao: arrancar } });
+      return ir("pin", true);
+    }
 
     // Colaborador: PIN lembrado durante 8 horas
     const sessao = ler("vdf_sessao_" + codigo);
@@ -1188,11 +1149,7 @@
       try {
         const t = await API.entrarComToken(codigo, sessao.token);
         if (t.ok) { estado.token = sessao.token; return entrou(t.firmas); }
-      } catch (e) {
-        // sem internet: continua com o acesso guardado, para poder fotografar e enviar depois
-        const g = ler("vdf_acesso_" + codigo);
-        if (g) { estado.token = sessao.token; estado.semRede = true; return entrou(g.firmas); }
-      }
+      } catch (e) { /* Sem validação, voltar a pedir o PIN. */ }
     }
     apagar("vdf_sessao_" + codigo);
     ir("pin", true);
