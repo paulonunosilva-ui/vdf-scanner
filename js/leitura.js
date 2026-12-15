@@ -22,6 +22,7 @@
     if (!t || !/(^|\*)A:\d{9}/.test(t)) return null;
     const c = {};
     t.split("*").forEach((p) => { const i = p.indexOf(":"); if (i > 0) c[p.slice(0, i)] = p.slice(i + 1); });
+    if (!/^\d{9}$/.test(c.A) || c.A === CONSUMIDOR_FINAL) return null;
     const f = c.F || "";
     return {
       origem: "qr",
@@ -116,27 +117,33 @@
   function nifsNoTexto(texto, nifFirma) {
     const linhas = texto.split(/\n/);
     const achados = [];
+    let cliente = false;
+    nifFirma = String(nifFirma).replace(/\D/g, "");
     linhas.forEach((l, i) => {
+      if (/\b(cliente|adquirente|comprador|destinatário|consumidor|exmo)\b/i.test(l)) cliente = true;
+      if (/\b(emitente|fornecedor|vendedor)\b/i.test(l)) cliente = false;
+      if (cliente || i >= 18) return;
       // 9 dígitos, aceitando espaços ou pontos entre eles (ex.: 500 123 458)
       const re = /(?:^|[^\d])((?:\d[ .]?){8}\d)(?!\d)/g;
       let m;
       while ((m = re.exec(l))) {
         const n = m[1].replace(/[ .]/g, "");
         if (!nifValido(n) || n === nifFirma || n === CONSUMIDOR_FINAL) continue;
-        const chave = /N\.?\s?I\.?\s?F|NIPC|[Cc]ontribuinte/.test(l);
+        const chave = /N\.?\s?I\.?\s?F|NIPC|contribuinte|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
+        if (!chave && (i > 7 || /tel|fax|contacto|móvel/i.test(l))) continue;
         achados.push({ nif: n, linha: i, chave });
       }
     });
     // o emitente costuma estar no topo; dá prioridade às linhas com "NIF"/"Contribuinte"
     achados.sort((a, b) => (b.chave - a.chave) || (a.linha - b.linha));
-    return achados.map((a) => a.nif);
+    return [...new Set(achados.map((a) => a.nif))];
   }
 
   // Nome do emitente: costuma estar nas primeiras linhas, muitas vezes com "Lda", "S.A.", "Unipessoal"…
   const SOCIEDADE = /\b(L\.?\s?da|Lda|S\.\s?A\.?|SA|Unipessoal|SGPS|ACE|CRL|E\.?\s?I\.?\s?R\.?\s?L|ENI)\b\.?/i;
   const NAO_NOME = /fatura|factura|recibo|original|duplicado|cópia|copia|n\.?\s?i\.?\s?f|nipc|contribuinte|morada|telef|tel\.|e-?mail|www\.|http|data|página|pagina|cliente|capital social|conservat|matr[ií]cula|^\s*rua\b|^\s*av\.?\b|\d{4}-\d{3}/i;
   function nomeNoTexto(texto, nif) {
-    const linhas = String(texto || "").split(/\n/).map((l) => l.replace(/[|_~=*#]+/g, " ").replace(/\s+/g, " ").trim()).filter((l) => l.length >= 3);
+    const linhas = String(texto || "").split(/\b(?:cliente|adquirente|comprador|destinatário)\b/i)[0].split(/\n/).map((l) => l.replace(/[|_~=*#]+/g, " ").replace(/\s+/g, " ").trim()).filter((l) => l.length >= 3);
     const limpa = (l) => l.replace(/^[^A-Za-zÀ-ÿ0-9&]+|[^A-Za-zÀ-ÿ0-9.)]+$/g, "").slice(0, 70);
     const letras = (l) => (l.match(/[A-Za-zÀ-ÿ]/g) || []).length;
     // 1) linha com forma de sociedade (Lda, S.A., …) nas primeiras 15 linhas
@@ -177,14 +184,19 @@
       ({ data } = await w.recognize(canvas));
       nifs = nifsNoTexto(data.text, nifFirma);
     }
-    return nifs.length ? { origem: "ocr", nif: nifs[0], adquirente: null, data: null, numero: null, total: null, nomeSugerido: nomeNoTexto(data.text, nifs[0]) } : null;
+    const t = data.text;
+    const m = t.match(/\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b/);
+    const dataDoc = m ? [m[3], m[2].padStart(2,"0"), m[1].padStart(2,"0")].join("-") : null;
+    const tipoDoc = /fa[ct]t?ura[\s-]*recibo/i.test(t) ? "FR" : /\brecibo\b/i.test(t) ? "RG" : null;
+    return { origem: "ocr", nif: nifs[0] || "", candidatos: nifs, adquirente: null, data: dataDoc,
+      tipoDoc, numero: null, total: null, nomeSugerido: nomeNoTexto(t, nifs[0]) };
   }
 
   // ---------- Fatura inteira ----------
   // QR em qualquer página (muitas vezes está só na última); OCR só na 1.ª página
   async function identificar(paginas, nifFirma) {
     for (let i = paginas.length - 1; i >= 0; i--) {
-      try { const q = await procurarQR(paginas[i].blob); if (q) return Object.assign(q, { paginaQR: i }); }
+      try { const q = await procurarQR(paginas[i].blob); if (q && q.nif !== String(nifFirma) && q.nif !== q.adquirente) return Object.assign(q, { paginaQR: i }); }
       catch (e) { console.warn("QR", e); }
     }
     try { return await procurarNifOCR(paginas[0].blob, nifFirma); }

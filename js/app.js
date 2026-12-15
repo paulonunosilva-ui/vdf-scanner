@@ -357,6 +357,8 @@
     const p = Leitura.identificar(f.paginas, estado.firma.nif).then(async (r) => {
       f.lida = true; f.tempoLeitura = Math.round(performance.now() - t0);
       if (r && (!f.nif || r.origem === "qr")) {
+        if (f.nif !== r.nif) delete f.fornecedor;
+        f.paginaQR = r.paginaQR; f.candidatos = r.candidatos || [];
         Object.assign(f, { nif: r.nif, origem: r.origem, numero: r.numero, data: r.data, total: r.total, adquirente: r.adquirente, tipoDoc: r.tipoDoc || f.tipoDoc || null, nomeSugerido: r.nomeSugerido || f.nomeSugerido || null });
         if (estado.lote && estado.lote.faturas.includes(f)) await gravarLote();
       }
@@ -397,7 +399,7 @@
     }
     await gravarLote();
     // o QR pode estar na página nova (muitas vezes está na última)
-    if (f.origem !== "qr" && !f.manual) analisar(f);
+    if (f.origem !== "qr") { f.manual = false; analisar(f); }
   }
 
   // ---------- O que se leu da fatura (mostrado no ecrã do lote) ----------
@@ -405,7 +407,7 @@
     if (f.manual) return "";
     let t;
     if (f.origem === "qr") t = `✓ Código QR lido: NIF ${formataNif(f.nif)}${f.numero ? " · n.º " + esc(f.numero) : ""}`;
-    else if (f.origem === "ocr") t = `Sem código QR · NIF lido no texto: ${formataNif(f.nif)}`;
+    else if (f.origem === "ocr" && f.nif) t = `Sem código QR · NIF lido no texto: ${formataNif(f.nif)}`;
     else if (f.lida === false) t = "A ler o código QR…";
     else if (f.lida) t = "⚠ Não consegui ler o código QR nem o NIF desta fatura.";
     else return "";
@@ -553,7 +555,10 @@
       }
       f.paginas.pop();
       if (!f.paginas.length) lote.faturas.pop();
-      else if (f.origem === "qr" && f.paginaQR >= f.paginas.length) { delete f.nif; delete f.origem; analisar(f); }
+      else if (f.origem === "qr" && f.paginaQR >= f.paginas.length) {
+        for (const k of ["nif","origem","fornecedor","manual","nomeSugerido","data","numero","total","adquirente","tipoDoc"]) delete f[k];
+        analisar(f);
+      }
       await gravarLote();
       mostrar(lote.faturas.length ? "lote" : "inicio");
     });
@@ -573,49 +578,25 @@
     const total = lote.faturas.length;
     carregarCom(`A ler as faturas… (0 de ${total})`);
     await Promise.all(lote.faturas.map((f) => {
-      const p = (f.nif || f.manual) ? Promise.resolve() : (estado.analises.get(f.id) || analisar(f));
+      const p = estado.analises.get(f.id) || ((f.nif || f.manual) ? Promise.resolve() : analisar(f));
       return p.then(() => { feitas++; if (document.querySelector(".carregar p")) carregarCom(`A ler as faturas… (${feitas} de ${total})`); });
     }));
 
     if (!navigator.onLine) return erroEnvio("rede");
 
-    // 2) nomes dos fornecedores (folha "Fornecedores")
-    const semNome = [...new Set(lote.faturas.filter((f) => f.nif && !f.fornecedor).map((f) => f.nif))];
-    if (semNome.length) {
-      const r = await API.nomesFornecedores(Object.assign(sessao(), { nifs: semNome }));
-      if (!r.ok) return erroEnvio(r.erro);
-      lote.faturas.forEach((f) => { if (f.nif && !f.fornecedor && r.nomes[f.nif]) f.fornecedor = r.nomes[f.nif]; });
-    }
-
-    // 3) sem QR nem NIF: pode não ser uma fatura. Por omissão, não segue.
-    //    Se a pessoa disser que é (fatura escrita à mão), pergunta o fornecedor.
+    const firma = String(estado.firma.nif);
+    const nifs = [...new Set(lote.faturas.flatMap(f => [f.nif, ...(f.candidatos || [])]).filter(n => n && n !== firma))];
+    const r = nifs.length ? await API.nomesFornecedores({ ...sessao(), nifs }) : { ok: true, nomes: {} };
+    if (!r.ok) return erroEnvio(r.erro);
+    const nomes = r.nomes;
     for (const f of [...lote.faturas]) {
-      if (f.nif || f.fornecedor) continue;
-      if (!f.confirmadaFatura) {
-        const e = await perguntarSeFatura(f);
-        if (e === "tirar") {
-          lote.faturas = lote.faturas.filter((x) => x.id !== f.id);
-          await gravarLote();
-          if (!lote.faturas.length) return mostrar("inicio");
-          continue;
-        }
-        f.confirmadaFatura = true;
-      }
-      const resp = await perguntarFornecedor(f);
-      if (!resp) return;
-      Object.assign(f, resp, { manual: true });
-      await gravarLote();
-    }
-
-    // 4) NIF novo: perguntar o nome uma vez e gravar na folha "Fornecedores"
-    const novos = [...new Set(lote.faturas.filter((f) => f.nif && !f.fornecedor).map((f) => f.nif))];
-    for (const nif of novos) {
-      const f = lote.faturas.find((x) => x.nif === nif);
-      const nome = await perguntarNome(f);
-      if (!nome) return;
-      const r = await API.gravarFornecedor(Object.assign(sessao(), { nif, nome }));
-      if (!r.ok) return erroEnvio(r.erro);
-      lote.faturas.forEach((x) => { if (x.nif === nif) x.fornecedor = nome; });
+      if (f.nif === firma) { f.nif = ""; f.fornecedor = ""; f.manual = false; }
+      if (nomes[f.nif]) f.fornecedor = nomes[f.nif];
+      if (!f.rever && f.data && f.tipoDoc && ((f.manual && (f.nif || ["RG","RC"].includes(f.tipoDoc))) || (f.origem === "qr" && nomes[f.nif]))) continue;
+      const dados = await confirmarDocumento(f, nomes);
+      if (!dados) return ir("lote", true);
+      delete f.decisao;
+      Object.assign(f, dados, { manual: true, rever: false });
       await gravarLote();
     }
 
@@ -663,98 +644,108 @@
     return `<div class="miniatura pequena"><img src="${u}" alt="Fatura"></div>`;
   }
 
-  function perguntarSeFatura(f) {
-    document.body.classList.add("alarme-repetida");
-    if (navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
-    return new Promise((resolve) => {
+  async function confirmarDocumento(f, nomes) {
+    const firma = String(estado.firma.nif);
+    const tipos = { FT: "Fatura", RG: "Recibo", RC: "Recibo (RC)", FR: "Fatura-recibo", FS: "Fatura simplificada", NC: "Nota de crédito", ND: "Nota de débito", OUT: "Outro" };
+    if (f.tipoDoc && !tipos[f.tipoDoc]) tipos[f.tipoDoc] = f.tipoDoc;
+    const candidatos = new Set([...(f.candidatos || []), ...Object.keys(nomes)]);
+    return new Promise(resolve => {
       ecra.innerHTML = `
-        <div class="alarme-banner" role="alert">
-          <strong>ISTO NÃO PARECE UMA FATURA</strong>
-          <span>Não encontrei o código QR nem o NIF do fornecedor.</span>
-          <span>Fotos que não são faturas não são enviadas.</span>
-        </div>
+        <h2>Confirmar documento</h2>
+        ${(f.candidatos || []).length > 1 ? '<p class="nota-lote">Li vários NIF. Escolha o do emitente.</p>' : ""}
         ${miniaturaDe(f)}
-        <button type="button" class="botao" id="nf-tirar">Tirar esta foto</button>
-        <p class="nota-lote">Se a foto saiu tremida, tire-a e fotografe outra vez a fatura.</p>
-        <button type="button" class="botao secundario" id="nf-fatura">É uma fatura (escrita à mão)</button>`;
-      $("#nf-tirar").addEventListener("click", () => { document.body.classList.remove("alarme-repetida"); resolve("tirar"); });
-      $("#nf-fatura").addEventListener("click", () => { document.body.classList.remove("alarme-repetida"); resolve("fatura"); });
-    });
-  }
-
-  async function perguntarFornecedor(f) {
-    let usados = [];
-    try { const r = await API.fornecedores(Object.assign(sessao(), { nifFirma: estado.firma.nif })); if (r.ok) usados = r.usados; } catch (e) {}
-    // juntar os fornecedores deste lote que já têm nome
-    estado.lote.faturas.forEach((x) => { if (x.fornecedor && !usados.some((u) => u.nome === x.fornecedor)) usados.push({ nif: x.nif || "", nome: x.fornecedor }); });
-    usados.sort((a, b) => a.nome.localeCompare(b.nome, "pt"));
-    return new Promise((resolve) => {
-      ecra.innerHTML = `
-        <h2>De que fornecedor é esta fatura?</h2>
-        ${miniaturaDe(f)}
-        <div class="lista-firmas">
-          ${usados.map((u, i) => `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(u.nome)}</strong>${u.nif ? `<span>NIF ${formataNif(u.nif)}</span>` : ""}</button>`).join("")}
-          <button type="button" class="tecla-firma outro" data-outro><strong>Outro</strong><span>Escrever o nome</span></button>
-        </div>`;
-      ecra.querySelectorAll("[data-i]").forEach((b) => b.addEventListener("click", () => {
-        const u = usados[+b.dataset.i];
-        resolve({ nif: u.nif || "", fornecedor: u.nome });
-      }));
-      ecra.querySelector("[data-outro]").addEventListener("click", () => {
-        ecra.innerHTML = `
-          <h2>Qual é o fornecedor?</h2>
-          ${miniaturaDe(f)}
-          <label class="rotulo" for="nome-forn">Nome do fornecedor</label>
-          <input class="pesquisa" id="nome-forn" autocomplete="off" enterkeyhint="next">
-          <label class="rotulo" for="nif-forn">NIF do fornecedor (se souber)</label>
-          <input class="pesquisa" id="nif-forn" inputmode="numeric" maxlength="11" autocomplete="off" enterkeyhint="done">
-          <p class="mensagem-erro" id="erro-forn"></p>
-          <button type="button" class="botao" id="ok-forn">Continuar</button>`;
-        $("#nome-forn").focus();
-        $("#ok-forn").addEventListener("click", async () => {
-          const nome = $("#nome-forn").value.trim();
-          const nif = $("#nif-forn").value.replace(/\D/g, "");
-          if (nome.length < 2) return ($("#erro-forn").textContent = "Escreva o nome do fornecedor.");
-          if (nif && !Leitura.nifValido(nif)) return ($("#erro-forn").textContent = "Este NIF não é válido. Confirme ou deixe em branco.");
-          if (nif) { try { await API.gravarFornecedor(Object.assign(sessao(), { nif, nome })); } catch (e) {} }
-          resolve({ nif, fornecedor: nome });
-        });
-      });
-    });
-  }
-
-  function perguntarNome(f) {
-    return new Promise((resolve) => {
-      ecra.innerHTML = `
-        <h2>Fornecedor novo</h2>
-        <p>Qual é o nome do fornecedor com o NIF <strong>${formataNif(f.nif)}</strong>? Só pergunto desta vez.</p>
-        ${miniaturaDe(f)}
-        <label class="rotulo" for="nome-novo">Nome do fornecedor</label>
-        <input class="pesquisa" id="nome-novo" autocomplete="off" enterkeyhint="done" value="${esc(f.nomeSugerido || "")}">
-        <p class="nota-lote" id="nota-nome">${f.nomeSugerido ? "Li este nome no documento. Confirme ou corrija." : "A ler o nome no documento…"}</p>
-        <p class="mensagem-erro" id="erro-novo"></p>
-        <button type="button" class="botao" id="ok-novo">Continuar</button>`;
-      // sem sugestão ainda: lê o topo do documento e preenche, se a pessoa ainda não escreveu nada
-      const campo = $("#nome-novo");
-      let escreveu = false;
-      campo.addEventListener("input", () => { escreveu = true; });
-      if (!f.nomeSugerido) {
-        Leitura.lerNome(f.paginas[0].blob, f.nif).then((n) => {
-          const nota = document.getElementById("nota-nome");
-          if (!campo.isConnected) return;
-          if (n && !escreveu && !campo.value) { campo.value = n; f.nomeSugerido = n; if (nota) nota.textContent = "Li este nome no documento. Confirme ou corrija."; }
-          else if (nota && !campo.value) nota.textContent = "";
-        });
+        <label class="rotulo" for="doc-tipo">Tipo de documento</label>
+        <select class="pesquisa" id="doc-tipo"><option value="">Escolher tipo…</option>
+          ${Object.entries(tipos).map(([k,v]) => `<option value="${esc(k)}" ${k === f.tipoDoc ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+        <label class="rotulo" for="doc-data">Data do documento</label>
+        <input class="pesquisa" id="doc-data" type="date" value="${esc(f.data || "")}">
+        <label class="rotulo" for="doc-lista">Escolher fornecedor</label>
+        <select class="pesquisa" id="doc-lista"></select>
+        <label class="rotulo" for="doc-nif">NIF do emitente</label>
+        <input class="pesquisa" id="doc-nif" inputmode="numeric" value="${esc(f.nif || "")}">
+        <label class="rotulo" for="doc-nome">Nome do fornecedor</label>
+        <input class="pesquisa" id="doc-nome" maxlength="120">
+        <p id="doc-nota" class="nota-lote"></p>
+        <p id="doc-erro" role="alert" class="mensagem-erro"></p>
+        <button class="botao" id="doc-ok">Confirmar</button>
+        <button class="botao secundario" id="doc-sem" hidden>Guardar recibo por identificar</button>
+        <button class="ligacao" id="doc-voltar">Voltar ao lote</button>`;
+      const nif = $("#doc-nif"), nome = $("#doc-nome"), lista = $("#doc-lista"), nota = $("#doc-nota");
+      const tipo = $("#doc-tipo"), data = $("#doc-data"), erro = $("#doc-erro"), sem = $("#doc-sem"), ok = $("#doc-ok");
+      const numero = () => nif.value.replace(/[ .-]/g, "");
+      function opcoes() {
+        lista.replaceChildren(new Option("Introduzir ou corrigir NIF", ""));
+        for (const n of candidatos) if (n && n !== firma) lista.add(new Option((nomes[n] || "NIF lido") + " · " + n, n));
+        lista.value = candidatos.has(numero()) ? numero() : "";
       }
-      $("#ok-novo").addEventListener("click", () => {
-        const nome = $("#nome-novo").value.trim();
-        if (nome.length < 2) return ($("#erro-novo").textContent = "Escreva o nome do fornecedor.");
-        resolve(nome);
+      function preencher() {
+        const n = numero();
+        nome.readOnly = !!nomes[n];
+        nome.value = nomes[n] || (n === (f.nif || "") ? (f.nif && f.fornecedor || f.nomeSugerido || "") : "");
+        nota.textContent = nomes[n] ? "Nome da folha Fornecedores. Pode escolher outro NIF." :
+          "Confirme o NIF e o nome antes de guardar um novo fornecedor.";
+        erro.textContent = "";
+      }
+      function atualizarTipo() { sem.hidden = !["RG","RC"].includes(tipo.value); }
+      tipo.onchange = atualizarTipo;
+      atualizarTipo(); opcoes(); preencher();
+      lista.onchange = () => { nif.value = lista.value; preencher(); };
+      nif.oninput = () => { lista.value = numero(); preencher(); };
+      let editado = false;
+      nome.oninput = () => { editado = true; };
+      if (!nome.value && f.origem === "qr") Leitura.lerNome(f.paginas[0].blob, f.nif).then(s => {
+        if (s && numero() === f.nif && !editado && !nome.value) nome.value = s;
       });
+      API.fornecedores({ ...sessao(), nifFirma: firma }).then(r => {
+        if (!r.ok || !lista.isConnected) return;
+        for (const u of r.usados) { candidatos.add(u.nif); nomes[u.nif] = u.nome; }
+        opcoes();
+        if (nomes[numero()]) preencher();
+      }).catch(() => {});
+      async function consultar(n) {
+        if (nomes[n]) return;
+        const r = await API.nomesFornecedores({ ...sessao(), nifs: [n] });
+        if (!r.ok) throw new Error();
+        if (r.nomes[n]) nomes[n] = r.nomes[n];
+      }
+      nif.onchange = async () => {
+        const n = numero();
+        if (/^\d{9}$/.test(n) && n !== firma) {
+          try { await consultar(n); if (numero() === n && nomes[n]) preencher(); } catch {}
+        }
+      };
+      $("#doc-voltar").onclick = () => resolve(null);
+      async function confirmar(desconhecido) {
+        if (!tipo.value || !data.value || !data.validity.valid) return erro.textContent = "Indique o tipo e a data do documento.";
+        const doc = { tipoDoc: tipo.value, data: data.value };
+        if (desconhecido && !sem.hidden) return resolve({ ...doc, nif: "", fornecedor: "Por identificar" });
+        const n = numero();
+        if (!/^\d{9}$/.test(n) || n === firma || n === Leitura.CONSUMIDOR_FINAL)
+          return erro.textContent = "Indique os 9 algarismos do NIF do emitente, diferente do comprador.";
+        if (n !== f.nif && !nomes[n] && !Leitura.nifValido(n))
+          return erro.textContent = "Verifique o NIF introduzido.";
+        const anterior = nome.value.trim();
+        const botoes = ecra.querySelectorAll("button,input,select");
+        botoes.forEach(b => b.disabled = true);
+        try {
+          await consultar(n);
+          if (nomes[n] && nomes[n] !== anterior) { preencher(); return; }
+          if (!nomes[n]) {
+            if (anterior.length < 2 || anterior.startsWith("=")) return erro.textContent = "Verifique o nome do fornecedor.";
+            const r = await API.gravarFornecedor({ ...sessao(), nif: n, nome: anterior, nifFirma: firma });
+            if (!r.ok) throw new Error();
+            nomes[n] = r.nome || anterior;
+            if (nomes[n] !== anterior) { preencher(); return; }
+          }
+          resolve({ ...doc, nif: n, fornecedor: nomes[n] });
+        } catch { erro.textContent = "Não foi possível confirmar o fornecedor. Tente novamente."; }
+        finally { botoes.forEach(b => b.disabled = false); }
+      }
+      ok.onclick = () => confirmar(false);
+      sem.onclick = () => confirmar(true);
     });
   }
 
-  // ---------- Resumo ----------
   ECRAS.resumo = function () {
     const lote = estado.lote;
     if (!lote.faturas.length) return mostrar("inicio");
@@ -787,6 +778,7 @@
             <span>${g.nif ? "NIF " + formataNif(g.nif) + " · " : ""}${plural(g.faturas.length, "fatura", "faturas")}</span>
           </div>`).join("")}
       </div>
+      ${lote.faturas.map((f,i) => `<button class="ligacao" data-rever="${i}">Corrigir documento ${i+1} · ${esc(f.fornecedor)} · ${esc(dataPT(f.data))}</button>`).join("")}
       ${comAviso.map((f) => `
         <div class="aviso-fatura ${f.decisao === "enviar" ? "decidido" : ehRepetida(f) ? "repetida" : ""}" data-id="${f.id}">
           ${miniaturaDe(f)}
@@ -813,6 +805,10 @@
       await gravarLote();
       mostrar("resumo");
     }));
+    ecra.querySelectorAll("[data-rever]").forEach(b => b.onclick = () => {
+      lote.faturas[Number(b.dataset.rever)].rever = true;
+      ir("preparar", true);
+    });
     $("#enviar").addEventListener("click", (ev) => { ev.currentTarget.disabled = true; ir("envio", true); });
     $("#voltar-lote").addEventListener("click", () => ir("lote", true));
   };
@@ -1062,7 +1058,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "17";   // igual ao número em sw.js (vdf-scanner-vNN)
+  const VERSAO_APP = "1.8"; // cache v18
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {

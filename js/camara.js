@@ -11,7 +11,8 @@
   const INTERVALO_MS = 110;        // pausa entre análises ao vivo
   const MOVIMENTO_MAX = 0.02;      // quanto os cantos podem mexer (fração da foto)
   const VERDE_APOS_MS = 300;       // parado durante… fica verde
-  const AUTO_APOS_MS = 1000;       // parado durante… tira a foto
+  const AUTO_APOS_MS = 500;       // parado durante… tira a foto
+  const FALHA_MS = 350;
   const MUDOU_MIN = 0.06;          // um canto mexeu mais do que isto (fração da imagem): é outra folha
   let ultimoContorno = null;       // contorno da última folha fotografada
   const BRILHO_MIN_VIVO = 45;      // abaixo disto: "Pouca luz"
@@ -73,7 +74,7 @@
           <button type="button" data-tipo="fatura">Fatura</button>
           <button type="button" data-tipo="talao">Talão</button>
         </div>
-        <button type="button" class="cam-disparo" data-acao="disparar" aria-label="Tirar foto"><span></span></button>
+        <button type="button" class="cam-disparo" disabled data-acao="disparar" aria-label="Tirar foto"><span></span></button>
         <div class="cam-direita"><button type="button" class="cam-luz" data-acao="luz" hidden>Luz</button></div>
       </div>
       <div class="cam-painel" hidden></div>
@@ -152,29 +153,38 @@
   // Câmara ao vivo (ou alternativa: câmara normal do telemóvel)
   // ------------------------------------------------------------------
   async function ligarCamara() {
+    const sessao = E;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return semCamaraAoVivo();
     try {
-      E.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } }
       });
+      if (E !== sessao) return stream.getTracks().forEach(t => t.stop());
+      E.stream = stream;
     } catch (e) {
+      if (E !== sessao) return;
       return semCamaraAoVivo(e && e.name === "NotAllowedError");
     }
     if (!E) { return; }
     E.track = E.stream.getVideoTracks()[0];
     try { await E.track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) {}
+    if (E !== sessao) return;
     try {
       const cap = E.track.getCapabilities ? E.track.getCapabilities() : {};
       if (cap.torch) E.el.querySelector(".cam-luz").hidden = false;
     } catch (e) {}
     E.video.srcObject = E.stream;
     try { await E.video.play(); } catch (e) {}
-    await new Promise((r) => (E.video.videoWidth ? r() : E.video.addEventListener("loadedmetadata", r, { once: true })));
+    if (E !== sessao) return;
+    if (E.video.readyState < 2) await new Promise(r => E.video.addEventListener("loadeddata", r, { once: true }));
+    if (E !== sessao) return;
     E.aoVivo = true;
+    E.el.querySelector(".cam-disparo").disabled = false;
     ajustarTela();
     dica("Aponte para a fatura");
-    try { await Visao.iniciar(); } catch (e) { dica("Tire a foto com a tecla redonda"); return; }
+    try { await Visao.iniciar(); } catch (e) { if (E === sessao && E.painel.hidden) dica("Tire a foto com a tecla redonda"); return; }
+    if (E !== sessao || E.aCapturar || !E.painel.hidden || E.ativo) return;
     E.ativo = true;
     ciclo();
   }
@@ -232,23 +242,30 @@
   // Análise ao vivo
   // ------------------------------------------------------------------
   async function ciclo() {
+    const sessao = E;
     if (!E || !E.ativo) return;
     if (!E.ocupado && !E.aCapturar && E.video.readyState >= 2) {
       E.ocupado = true;
       try {
         const img = Visao.obterImagem(E.video, LADO_DETECAO);
         const det = await Visao.detetar(img, { partes: !!E.partes });
-        if (E && E.ativo && !E.aCapturar) tratarDetecao(det);
+        if (E === sessao && E.ativo && !E.aCapturar) tratarDetecao(det);
       } catch (e) { console.error(e); }
-      if (E) E.ocupado = false;
+      if (E === sessao) E.ocupado = false;
     }
-    if (E && E.ativo) E.timer = setTimeout(ciclo, INTERVALO_MS);
+    if (E === sessao && E.ativo) E.timer = setTimeout(ciclo, INTERVALO_MS);
+  }
+
+  function quatro(det) {
+    return det && Array.isArray(det.cantos) && det.cantos.length === 4 &&
+      det.cantos.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y)) &&
+      new Set(det.cantos.map(p => p.x + "," + p.y)).size === 4;
   }
 
   function tratarDetecao(det) {
     const agora = performance.now();
-    E.ultimaDet = det;
-    const q = det.cantos && det.cantos.map((p) => ({ x: p.x / det.largura, y: p.y / det.altura }));
+    E.ultimaDet = quatro(det) && det.largura > 0 && det.altura > 0 ? det : null;
+    const q = E.ultimaDet && det.cantos.map((p) => ({ x: p.x / det.largura, y: p.y / det.altura }));
     E.historico = E.historico.filter((h) => agora - h.t < 1500);
 
     const talao = E.partes || E.escolha === "talao" || (det.proporcao && det.proporcao < 0.6);
@@ -260,10 +277,16 @@
       return dica(E.track && !E.el.querySelector(".cam-luz").hidden ? "Pouca luz — carregue em Luz" : "Pouca luz");
     }
     if (!q) {
-      E.historico = []; E.estavelDesde = null;
-      if (++E.semPapel >= 2) E.armado = true;
+      E.contornoAtual = null;
+      if (E.semPapel === 0) E.falhaDesde = agora;
+      E.semPapel++;
+      if (agora - E.falhaDesde >= 900 && E.semPapel >= 4) E.armado = true;
       desenharContorno(null);
       return dica(E.partes ? `Aponte para o talão (parte ${E.partes.length + 1})` : "Aponte para a fatura");
+    }
+    const anterior = E.historico[E.historico.length - 1];
+    if (anterior && (agora - anterior.t > 700 || (E.semPapel && (agora - anterior.t > FALHA_MS || distanciaNorm(q, anterior.q) > MOVIMENTO_MAX)))) {
+      E.historico = []; E.estavelDesde = null;
     }
     E.historico.push({ t: agora, q });
     E.semPapel = 0;
@@ -296,7 +319,7 @@
       return dica(E.partes ? "Puxe o talão para a parte seguinte" : "Esta já está. Ponha a seguinte ou carregue no botão redondo");
     }
     E.contornoAtual = q;
-    if (!E.estavelDesde) E.estavelDesde = agora;
+    if (E.estavelDesde == null) E.estavelDesde = agora;
     const parado = agora - E.estavelDesde;
     desenharContorno(q, parado >= VERDE_APOS_MS ? "verde" : "amarelo");
     dica(parado >= VERDE_APOS_MS ? "Não mexa…" : "Segure firme");
@@ -389,10 +412,13 @@
   }
 
   async function capturar(origem) {
-    if (!E || E.aCapturar) return;
+    if (!E || E.aCapturar || !E.painel.hidden || (origem === "auto" && !quatro(E.ultimaDet))) return;
+    const sessao = E;
     if (!E.aoVivo) return E.input.click();
     if (E.video.readyState < 2) return;
     E.aCapturar = true;
+    E.ativo = false;
+    clearTimeout(E.timer);
     E.ultimaOrigem = origem;
     E.contornoAnterior = ultimoContorno;
     ultimoContorno = E.contornoAtual || null;
@@ -405,7 +431,7 @@
     // vídeo fraco (muitos Android dão só 1920×1080): tira uma foto a sério, com a resolução da câmara,
     // para o código QR ficar legível. Se demorar ou falhar, fica a imagem do vídeo.
     const alta = await fotoAltaResolucao();
-    if (!E) return;
+    if (E !== sessao) return;
     const tela = alta || doVideo;
     // contorno ao vivo, para usar se a nova análise falhar (só se a imagem tiver a mesma forma do vídeo)
     const mesmaForma = Math.abs(tela.width / tela.height - doVideo.width / doVideo.height) < 0.02;
@@ -413,7 +439,7 @@
       ? det.cantos.map((p) => ({ x: p.x / det.largura * tela.width, y: p.y / det.altura * tela.height })) : null;
     E.fonteFoto = alta ? "foto" : "vídeo";
     await tratarFoto(tela, vivo);
-    if (E) E.aCapturar = false;
+    if (E === sessao) E.aCapturar = false;
   }
 
   let fotoAltaFalhou = false;  // se falhar uma vez, não volta a tentar enquanto a app estiver aberta
@@ -469,7 +495,7 @@
 
     const original = tela.getContext("2d").getImageData(0, 0, tela.width, tela.height);
     const f = tela.width / med.width;
-    let cantos = det.cantos ? det.cantos.map((p) => ({ x: p.x * f, y: p.y * f })) : null;
+    let cantos = quatro(det) ? det.cantos.map((p) => ({ x: p.x * f, y: p.y * f })) : null;
     if (vivo && (!cantos || distanciaQuads(cantos, vivo) > 0.06 * Math.max(tela.width, tela.height))) cantos = vivo;
     const encontrou = !!cantos;
     if (!cantos) {
@@ -796,6 +822,7 @@
     E.painel.hidden = true;
     E.painel.innerHTML = "";
     E.historico = []; E.estavelDesde = null;
+    E.semPapel = 0; E.ultimaDet = E.contornoAtual = null;
     desenharContorno(null);
     dica(E.partes ? `Aponte para o talão (parte ${E.partes.length + 1})` : "Aponte para a fatura");
     E.ativo = true;
