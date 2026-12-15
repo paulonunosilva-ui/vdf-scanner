@@ -415,7 +415,10 @@
         if (estado.lote && estado.lote.faturas.includes(f)) await gravarLote();
       }
       atualizarLeitura(f);
-      if (estado.lote && estado.lote.faturas.includes(f)) verificarDuplicada(f).catch((e) => console.warn(e));
+      if (estado.lote && estado.lote.faturas.includes(f)) {
+        if (pareceNaoFatura(f)) { await gravarLote(); if (estado.ecraAtual === "lote") mostrarAvisoNaoFatura(f); }
+        verificarDuplicada(f).catch((e) => console.warn(e));
+      }
       return r;
     }).catch((e) => { console.warn(e); f.lida = true; atualizarLeitura(f); return null; });
     estado.analises.set(f.id, p);
@@ -461,7 +464,8 @@
     if (f.origem === "qr") t = `✓ Código QR lido: NIF ${formataNif(f.nif)}${f.numero ? " · n.º " + esc(f.numero) : ""}`;
     else if (f.origem === "ocr" && f.nif) t = `Sem código QR · NIF lido no texto: ${formataNif(f.nif)}`;
     else if (f.lida === false) t = "A ler o código QR…";
-    else if (f.lida) t = "Pode enviar a foto. A contabilidade verifica os dados.";
+    else if (f.lida && f.confirmadaFatura) t = "Pode enviar a foto. A contabilidade verifica os dados.";
+    else if (f.lida) t = "⚠ Não encontrei o código QR nem o NIF. Isto não parece uma fatura.";
     else return "";
     if (MEDIR) {
       const lote = estado.lote, i = lote ? lote.faturas.indexOf(f) : -1;
@@ -572,6 +576,57 @@
     });
   }
 
+  // ---------- Foto que não parece uma fatura (sem código QR e sem NIF) ----------
+  function pareceNaoFatura(f) {
+    return !!f.lida && !f.manual && !f.confirmadaFatura && f.origem !== "qr" && !f.nif;
+  }
+  function mostrarAvisoNaoFatura(f) {
+    if (!pareceNaoFatura(f) || $("#aviso-nao-fatura") || $("#aviso-dupla")) return;
+    const lote = estado.lote;
+    const nEsta = lote.faturas.indexOf(f) + 1;
+    const ultima = nEsta === lote.faturas.length;
+    const el = document.createElement("div");
+    el.className = "alarme-banner"; el.id = "aviso-nao-fatura"; el.setAttribute("role", "alert");
+    el.innerHTML = `<strong>${ultima ? "ISTO NÃO PARECE UMA FATURA" : `A FOTO ${nEsta} NÃO PARECE UMA FATURA`}</strong>
+      <span>Não encontrei o código QR nem o NIF do fornecedor. Fotos que não são faturas não são enviadas.</span>
+      <button type="button" class="botao" id="nf-apagar">${ultima ? "Apagar esta foto" : `Apagar a foto ${nEsta}`}</button>
+      <button type="button" class="botao secundario" id="nf-manter">É uma fatura (escrita à mão)</button>`;
+    ecra.prepend(el);
+    document.body.classList.add("alarme-repetida");
+    if (navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
+    $("#nf-apagar").addEventListener("click", async () => {
+      lote.faturas = lote.faturas.filter((x) => x !== f);
+      document.body.classList.remove("alarme-repetida");
+      await gravarLote();
+      mostrar(lote.faturas.length ? "lote" : "inicio");
+    });
+    $("#nf-manter").addEventListener("click", async () => {
+      f.confirmadaFatura = true;
+      document.body.classList.remove("alarme-repetida");
+      await gravarLote();
+      mostrar("lote");
+    });
+  }
+  // Antes de enviar: ecrã vermelho para cada foto que não parece uma fatura
+  function perguntarSeFatura(f) {
+    document.body.classList.add("alarme-repetida");
+    if (navigator.vibrate) { try { navigator.vibrate([300, 150, 300]); } catch (e) {} }
+    return new Promise((resolve) => {
+      ecra.innerHTML = `
+        <div class="alarme-banner" role="alert">
+          <strong>ISTO NÃO PARECE UMA FATURA</strong>
+          <span>Não encontrei o código QR nem o NIF do fornecedor.</span>
+          <span>Fotos que não são faturas não são enviadas.</span>
+        </div>
+        ${miniaturaDe(f)}
+        <button type="button" class="botao" id="nf-tirar">Tirar esta foto</button>
+        <p class="nota-lote">Se a foto saiu tremida, tire-a e fotografe outra vez a fatura.</p>
+        <button type="button" class="botao secundario" id="nf-fatura">É uma fatura (escrita à mão)</button>`;
+      $("#nf-tirar").addEventListener("click", () => { document.body.classList.remove("alarme-repetida"); resolve("tirar"); });
+      $("#nf-fatura").addEventListener("click", () => { document.body.classList.remove("alarme-repetida"); resolve("fatura"); });
+    });
+  }
+
   // ---------- Ecrã do lote: Mais uma página / Outra fatura / Enviar tudo ----------
   ECRAS.lote = function () {
     const lote = estado.lote;
@@ -596,6 +651,7 @@
       <button type="button" class="ligacao" id="tirar-pagina">Apagar a última página</button>`;
     const dupla = lote.faturas.find((x) => x.duplicada && !x.naoDuplicada);
     if (dupla) mostrarAvisoDuplicada(dupla);
+    else { const nf = lote.faturas.find(pareceNaoFatura); if (nf) mostrarAvisoNaoFatura(nf); }
     $("#mais-pagina").addEventListener("click", () => { estado.modoPagina = "mais"; ir("digitalizar"); });
     $("#outra-fatura").addEventListener("click", () => novaFatura());
     $("#editar-opcional").onclick = async () => {
@@ -650,6 +706,21 @@
       const p = estado.analises.get(f.id) || ((f.nif || f.manual) ? Promise.resolve() : analisar(f));
       return p.then(() => { feitas++; if (document.querySelector(".carregar p")) carregarCom(`A ler as faturas… (${feitas} de ${total})`); });
     }));
+
+    // 2) sem código QR e sem NIF: pode não ser uma fatura. Por omissão, não segue.
+    for (const f of [...lote.faturas]) {
+      if (!pareceNaoFatura(f)) continue;
+      const e = await perguntarSeFatura(f);
+      if (e === "tirar") {
+        lote.faturas = lote.faturas.filter((x) => x.id !== f.id);
+        await gravarLote();
+        if (!lote.faturas.length) return mostrar("inicio");
+        continue;
+      }
+      f.confirmadaFatura = true;
+      await gravarLote();
+    }
+    carregarCom("A preparar…");
 
     if (!navigator.onLine) return erroEnvio("rede");
 
@@ -1109,7 +1180,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "2.1"; // cache v21
+  const VERSAO_APP = "2.2"; // cache v22
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
