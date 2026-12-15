@@ -175,6 +175,7 @@
           estado.nome = r.nome || "";
           if (estado.tipo === "colaborador") guardar("vdf_sessao_" + estado.codigo, { token: r.token, expira: Date.now() + HORAS_PIN * 3600e3 });
           estado.token = r.token;
+          estado.podeAlterarPin = !!r.podeAlterarPin;
           entrou(r.firmas);
           return;
         }
@@ -205,7 +206,7 @@
   };
 
   function opcaoPin() {
-    if (estado.tipo !== "cliente" || API.modoDemo || !estado.token) return;
+    if (estado.tipo !== "cliente" || API.modoDemo || !estado.token || !estado.podeAlterarPin) return;   // só uma vez
     const abrir = document.createElement("button");
     abrir.type = "button";
     abrir.className = "botao secundario botao-medio";
@@ -233,12 +234,13 @@
           const r = await API.alterarPin(estado.codigo, estado.token, atual.value, novo.value);
           if (r.ok && r.token) {
             estado.token = r.token;
+            estado.podeAlterarPin = false;
             form.reset();
             if (form.isConnected) mostrar(voltar);
             avisoNoEcra("PIN alterado. Use o novo PIN na próxima entrada.");
             return;
           }
-          msg.textContent = ({pin:"PIN atual incorreto.", bloqueado:"Tente novamente dentro de 15 minutos.", acesso:"Sessão expirada. Volte a abrir o link.", acao:"O servidor precisa da versão 4.2."})[r.erro] || "Não foi possível alterar o PIN.";
+          msg.textContent = ({pin:"PIN atual incorreto.", bloqueado:"Tente novamente dentro de 15 minutos.", acesso:"Sessão expirada. Volte a abrir o link.", acao:"O servidor precisa da versão 4.3.", jaAlterado:"O PIN já foi alterado uma vez. Para outro PIN, contacte o gabinete."})[r.erro] || "Não foi possível alterar o PIN.";
         } catch(e) { msg.textContent = "Sem confirmação. Volte a abrir o link e verifique o novo PIN."; }
         finally {
           atual.value = "";
@@ -1107,7 +1109,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "2.0"; // cache v20
+  const VERSAO_APP = "2.1"; // cache v21
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
@@ -1225,7 +1227,7 @@
     if (sessao && sessao.expira > Date.now()) {
       try {
         const t = await API.entrarComToken(codigo, sessao.token);
-        if (t.ok) { estado.token = sessao.token; return entrou(t.firmas); }
+        if (t.ok) { estado.token = sessao.token; estado.podeAlterarPin = !!t.podeAlterarPin; return entrou(t.firmas); }
       } catch (e) { /* Sem validação, voltar a pedir o PIN. */ }
     }
     apagar("vdf_sessao_" + codigo);
