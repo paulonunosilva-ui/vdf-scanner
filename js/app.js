@@ -9,7 +9,6 @@
   const $ = (s) => document.querySelector(s);
   const ecra = $("#ecra");
 
-  const HORAS_PIN = 8;
   const MAX_RECENTES = 5;
 
   const estado = {
@@ -173,7 +172,6 @@
         const r = await API.entrarComPin(estado.codigo, pin);
         if (r.ok && r.token && Array.isArray(r.firmas)) {
           estado.nome = r.nome || "";
-          if (estado.tipo === "colaborador") guardar("vdf_sessao_" + estado.codigo, { token: r.token, expira: Date.now() + HORAS_PIN * 3600e3 });
           estado.token = r.token;
           estado.podeAlterarPin = !!r.podeAlterarPin;
           entrou(r.firmas);
@@ -1340,7 +1338,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "2.5"; // cache v25
+  const VERSAO_APP = "2.6"; // cache v26
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
@@ -1453,14 +1451,7 @@
       return ir("pin", true);
     }
 
-    // Colaborador: PIN lembrado durante 8 horas
-    const sessao = ler("vdf_sessao_" + codigo);
-    if (sessao && sessao.expira > Date.now()) {
-      try {
-        const t = await API.entrarComToken(codigo, sessao.token);
-        if (t.ok) { estado.token = sessao.token; estado.podeAlterarPin = !!t.podeAlterarPin; return entrou(t.firmas); }
-      } catch (e) { /* Sem validação, voltar a pedir o PIN. */ }
-    }
+    // Colaborador: o PIN é pedido sempre que a app abre (como aos clientes)
     apagar("vdf_sessao_" + codigo);
     ir("pin", true);
   }
