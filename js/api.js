@@ -187,6 +187,14 @@ window.carregarScript = (function () {
     }
   });
 
+  // mensagem ao escritório (demonstração: fica só na memória desta página)
+  demo.mensagem = async function (d) {
+    await espera(300);
+    if (!pessoaDemo(d.codigo, d.token)) return { ok: false, erro: "acesso" };
+    (window.__demoMensagens = window.__demoMensagens || []).push(d);
+    return { ok: true };
+  };
+
   // ---------- Servidor real (Google Apps Script) ----------
   // Pedidos em text/plain para evitar o "preflight" CORS do navegador.
   async function chamar(acao, dados) {
@@ -207,7 +215,8 @@ window.carregarScript = (function () {
     nomesFornecedores: (d) => chamar("nomesFornecedores", d),
     gravarFornecedor: (d) => chamar("gravarFornecedor", d),
     verificarRepetidas: (d) => chamar("verificarRepetidas", d),
-    enviar: (d) => chamar("enviar", d)
+    enviar: (d) => chamar("enviar", d),
+    mensagem: (d) => chamar("mensagem", d)
   };
 
   window.API = window.CONFIG.servidor ? real : demo;

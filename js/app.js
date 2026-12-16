@@ -201,6 +201,7 @@
         ${estado.firmas.map((f, i) => teclaFirma(f, i)).join("")}
       </div>`;
     opcaoPin();
+    botaoMensagem();
     ligarTeclasFirma(estado.firmas);
     marcarPendentes();
   };
@@ -250,6 +251,100 @@
       };
     };
   }
+
+  // ---------- Mensagem ao escritório / sugestões (com capturas de ecrã) ----------
+  const MAX_CAPTURAS = 3;
+  function podeMandarMensagem() {
+    return estado.tipo === "cliente" && !!API.mensagem && (API.modoDemo || !!estado.token);
+  }
+  function botaoMensagem() {
+    if (!podeMandarMensagem()) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "botao secundario botao-medio";
+    b.id = "botao-mensagem";
+    b.textContent = "✉ Mensagem ao escritório";
+    b.onclick = () => ir("mensagem");
+    ecra.appendChild(b);
+  }
+  // reduz a imagem (lado maior até 1600 px) e devolve JPEG em base64
+  function reduzirImagem(ficheiro) {
+    return new Promise((ok, falha) => {
+      const url = URL.createObjectURL(ficheiro);
+      const img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+        const cv = document.createElement("canvas");
+        cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+        const cx = cv.getContext("2d");
+        cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height);
+        cx.drawImage(img, 0, 0, cv.width, cv.height);
+        URL.revokeObjectURL(url);
+        ok(cv.toDataURL("image/jpeg", 0.82));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); falha(new Error("imagem")); };
+      img.src = url;
+    });
+  }
+  ECRAS.mensagem = function () {
+    if (!podeMandarMensagem()) return mostrar(estado.firma ? "inicio" : "firmas");
+    const capturas = [];
+    ecra.innerHTML = `
+      <h2>Mensagem ao escritório</h2>
+      <p class="frase">Escreva a sua mensagem, dúvida ou sugestão. Se quiser mostrar um problema, junte uma captura de ecrã.</p>
+      <form id="form-mensagem">
+        <label for="texto-mensagem" class="subtitulo">A sua mensagem</label>
+        <textarea id="texto-mensagem" class="pesquisa caixa-mensagem" rows="6" maxlength="3000"></textarea>
+        <div class="capturas" id="capturas"></div>
+        <label class="botao secundario botao-medio" id="juntar-captura">📷 Juntar captura de ecrã
+          <input type="file" accept="image/*" multiple hidden id="ficheiro-captura"></label>
+        <p role="alert" class="mensagem-erro"></p>
+        <button class="botao" type="submit">Enviar mensagem</button>
+        <button class="botao secundario" type="button" id="cancelar-mensagem">Cancelar</button>
+      </form>`;
+    const form = $("#form-mensagem"), msg = form.querySelector(".mensagem-erro"), caixa = $("#texto-mensagem");
+    function desenharCapturas() {
+      $("#capturas").innerHTML = capturas.map((c, i) => `<div class="captura"><img src="${c}" alt="Captura ${i + 1}">
+        <button type="button" class="botao-tirar" data-i="${i}" aria-label="Tirar a captura ${i + 1}">✕</button></div>`).join("");
+      $("#capturas").querySelectorAll(".botao-tirar").forEach((b) => b.onclick = () => { capturas.splice(+b.dataset.i, 1); desenharCapturas(); });
+      $("#juntar-captura").hidden = capturas.length >= MAX_CAPTURAS;
+    }
+    $("#ficheiro-captura").onchange = async (ev) => {
+      const fs = [...ev.target.files];
+      ev.target.value = "";
+      msg.textContent = "";
+      for (const f of fs) {
+        if (capturas.length >= MAX_CAPTURAS) { msg.textContent = `No máximo ${MAX_CAPTURAS} capturas.`; break; }
+        try { capturas.push(await reduzirImagem(f)); } catch (e) { msg.textContent = "Não consegui abrir essa imagem."; }
+      }
+      desenharCapturas();
+    };
+    $("#cancelar-mensagem").onclick = () => history.back();
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (form.dataset.busy) return;
+      const texto = caixa.value.trim();
+      if (!texto && !capturas.length) { msg.textContent = "Escreva a mensagem primeiro."; caixa.focus(); return; }
+      form.dataset.busy = "1";
+      form.querySelectorAll("button").forEach((b) => b.disabled = true);
+      msg.textContent = "A enviar…";
+      try {
+        const r = await API.mensagem({ codigo: estado.codigo, token: estado.token, nif: estado.firma ? estado.firma.nif : "",
+          texto, imagens: capturas.map((c) => ({ base64: c.split(",")[1] })) });
+        if (r.ok) {
+          ecraAviso({ icone: "aviso", titulo: "Mensagem enviada", texto: "Obrigado! O escritório vai ler a sua mensagem.",
+            botao: { texto: "Voltar", acao: () => history.back() } });
+          $(".aviso .icone-grande").innerHTML = "✓";
+          return;
+        }
+        msg.textContent = ({ limite: "Já enviou muitas mensagens hoje. Tente amanhã.", acesso: "Sessão expirada. Volte a abrir o link.",
+          acao: "O servidor precisa da versão 4.6." })[r.erro] || "Não foi possível enviar a mensagem.";
+      } catch (e) { msg.textContent = "Sem ligação. Verifique a internet e tente outra vez."; }
+      delete form.dataset.busy;
+      form.querySelectorAll("button").forEach((b) => b.disabled = false);
+    };
+    caixa.focus();
+  };
 
   function teclaFirma(f, i) {
     return `<button type="button" class="tecla-firma" data-i="${i}"><strong>${esc(f.nome)}</strong><span>NIF ${esc(formataNif(f.nif))}</span>${faturasDoMes(f) != null ? `<span class="mes-firma">${textoMes(f)}</span>` : ""}</button>`;
@@ -318,6 +413,7 @@
       <button type="button" class="botao secundario botao-medio" id="como-usar">Como usar</button>
       ${API.modoDemo ? `<p class="demo">Modo de demonstração — ainda sem ligação ao servidor.</p>` : ""}`;
     opcaoPin();
+    botaoMensagem();
     $("#digitalizar").addEventListener("click", () => novaFatura());
     $("#como-usar").addEventListener("click", () => ir("comoUsar"));
     const n = estado.lote ? estado.lote.faturas.length : 0;
@@ -1144,11 +1240,13 @@
             <div class="passo-texto"><span class="passo-numero">${i + 1}</span><p>${esc(t)}</p></div>
           </li>`).join("")}
       </ol>
-      <div class="bloco-contactos">${blocoContactos(true)}</div>
+      <div class="bloco-contactos">${blocoContactos(true)}
+        ${podeMandarMensagem() ? `<button type="button" class="botao secundario botao-medio" id="ajude">Ajude-nos a melhorar</button>` : ""}</div>
       <button type="button" class="botao secundario" id="guia-pdf">Descarregar guia em PDF</button>
       <button type="button" class="botao" id="fechar-guia">${primeiraVez ? "Começar" : "Voltar"}</button>`;
 
     $("#guia-pdf").addEventListener("click", descarregarGuia);
+    if ($("#ajude")) $("#ajude").addEventListener("click", () => ir("mensagem"));
     $("#fechar-guia").addEventListener("click", () => {
       if (primeiraVez) { guardar("vdf_guia_visto", true); depoisDoGuia(); }
       else history.back();
@@ -1242,7 +1340,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "2.3"; // cache v23
+  const VERSAO_APP = "2.4"; // cache v24
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
