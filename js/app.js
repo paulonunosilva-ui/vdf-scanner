@@ -255,7 +255,7 @@
   // ---------- Mensagem ao escritório / sugestões (com capturas de ecrã) ----------
   const MAX_CAPTURAS = 3;
   function podeMandarMensagem() {
-    return estado.tipo === "cliente" && !!API.mensagem && (API.modoDemo || !!estado.token);
+    return (estado.tipo === "cliente" || estado.tipo === "colaborador") && !!API.mensagem && (API.modoDemo || !!estado.token);
   }
   function botaoMensagem() {
     if (!podeMandarMensagem()) return;
@@ -1340,7 +1340,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "2.4"; // cache v24
+  const VERSAO_APP = "2.5"; // cache v25
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
