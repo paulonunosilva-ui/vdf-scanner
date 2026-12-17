@@ -1338,7 +1338,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "2.6"; // cache v26
+  const VERSAO_APP = "vdf-scanner-v31-versao-rodape"; // reserva; o service worker indica a versão real
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {
@@ -1403,7 +1403,13 @@
   }
 
   // versão no rodapé (para saber se o telemóvel já tem a app nova)
-  { const r = document.querySelector(".rodape"); if (r && !/versão/.test(r.textContent)) r.firstChild.textContent += " · versão " + VERSAO_APP; }
+  let mostrarVersao = null;
+  { const r = document.querySelector(".rodape"); if (r && !/versão/.test(r.textContent)) {
+    const s = document.createElement("span"); s.id = "versao-app";
+    s.textContent = " · versão " + VERSAO_APP;
+    r.appendChild(s);
+    mostrarVersao = (v) => { s.textContent = " · versão " + v; };
+  } }
 
   if (API.modoDemo) {
     const r = document.querySelector(".rodape");
@@ -1465,6 +1471,13 @@
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") procurar(); });
       setInterval(procurar, 30 * 60 * 1000);
     }).catch(() => {});
+    // o rodapé mostra a versão real do service worker ativo (assim não fica desatualizado)
+    const pedirVersao = () => { const c = navigator.serviceWorker.controller; if (c) c.postMessage({ tipo: "versao" }); };
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data && e.data.tipo === "versao" && e.data.versao && mostrarVersao) mostrarVersao(e.data.versao);
+    });
+    navigator.serviceWorker.addEventListener("controllerchange", pedirVersao);
+    navigator.serviceWorker.ready.then(pedirVersao).catch(() => {});
     let recarregou = false;
     const SEGUROS = ["inicio", "firmas", "lote", "enviado", "comoUsar", "pin"];
     const recarregar = () => { if (!recarregou) { recarregou = true; location.reload(); } };

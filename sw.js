@@ -2,7 +2,7 @@
    Ao publicar uma versão nova, aumente o número em VERSAO.
    A app abre com a cópia guardada; a versão nova chega em segundo plano e fica ativa na abertura seguinte.
    IMPORTANTE: sem mudar VERSAO, os telemóveis continuam com a versão antiga. */
-const VERSAO = "vdf-scanner-v30-qr-melhorado";
+const VERSAO = "vdf-scanner-v31-versao-rodape";
 // As bibliotecas (vendor/) ficam numa cópia à parte, que não se apaga a cada versão nova.
 const BIBLIOTECAS = "vdf-scanner-bibliotecas-1";
 const FICHEIROS = [
@@ -26,6 +26,10 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VERSAO && k !== BIBLIOTECAS).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
+});
+self.addEventListener("message", (e) => {
+  // o rodapé da app pergunta a versão que está guardada no telemóvel
+  if (e.data && e.data.tipo === "versao" && e.source) e.source.postMessage({ tipo: "versao", versao: VERSAO });
 });
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
