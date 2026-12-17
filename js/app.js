@@ -1338,7 +1338,7 @@
   }
 
   // Medição (link com &tempos=1): mostra no rodapé quanto demorou a abrir e o servidor.
-  const VERSAO_APP = "vdf-scanner-v31-versao-rodape"; // reserva; o service worker indica a versão real
+  const VERSAO_APP = "vdf-scanner-v32-leitura-reforcada"; // reserva; o service worker indica a versão real
   const MEDIR = /[?&]tempos=1/.test(location.search);
   const TEMPOS = {};
   function mostrarTempos() {

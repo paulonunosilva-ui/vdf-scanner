@@ -19,20 +19,23 @@
 
   // ---------- QR das faturas portuguesas (Portaria 195/2020) ----------
   function lerTextoQR(t) {
-    if (!t || !/(^|\*)A:\d{9}/.test(t)) return null;
+    t = String(t || "").replace(/[\r\n]+/g, "").trim();
+    if (!/(^|\*)A:\s*(?:\d[ .]?){8}\d/i.test(t)) return null;
     const c = {};
-    t.split("*").forEach((p) => { const i = p.indexOf(":"); if (i > 0) c[p.slice(0, i)] = p.slice(i + 1); });
-    if (!/^\d{9}$/.test(c.A) || c.A === CONSUMIDOR_FINAL) return null;
-    const f = c.F || "";
+    t.split("*").forEach((p) => { const i = p.indexOf(":"); if (i > 0) c[p.slice(0, i).trim().toUpperCase()] = p.slice(i + 1).trim(); });
+    const a = (c.A || "").replace(/[ .]/g, "");
+    if (!/^\d{9}$/.test(a) || a === CONSUMIDOR_FINAL) return null;
+    const f = (c.F || "").replace(/[^\d]/g, "");
+    const b = (c.B || "").replace(/[ .]/g, "");
     return {
       origem: "qr",
-      nif: c.A,
-      adquirente: c.B || null,
-      tipoDoc: c.D || null,
-      data: /^\d{8}$/.test(f) ? `${f.slice(0, 4)}-${f.slice(4, 6)}-${f.slice(6, 8)}` : null,
+      nif: a,
+      adquirente: /^\d{9}$/.test(b) ? b : null,
+      tipoDoc: c.D ? c.D.toUpperCase() : null,
+      data: f.length === 8 ? `${f.slice(0, 4)}-${f.slice(4, 6)}-${f.slice(6, 8)}` : null,
       numero: c.G || null,
       atcud: c.H || null,
-      total: c.O ? Number(c.O) : null
+      total: c.O ? Number(String(c.O).replace(",", ".")) : null
     };
   }
 
@@ -115,6 +118,37 @@
     return ocrP;
   }
 
+  // Num talão estreito a foto fica com poucos pixels de largura: aumentar antes do OCR ajuda
+  // o Tesseract a ler letras pequenas (NIF, nome). Só amplia imagens pequenas.
+  function ampliarParaOCR(canvas, larguraMin) {
+    const w = canvas.width, h = canvas.height;
+    let f = Math.min(3, Math.max(1, larguraMin / w));
+    if (f <= 1.05) return canvas;
+    let w2 = Math.round(w * f), h2 = Math.round(h * f);
+    const maxLado = 3000;
+    if (Math.max(w2, h2) > maxLado) { const k = maxLado / Math.max(w2, h2); w2 = Math.round(w2 * k); h2 = Math.round(h2 * k); }
+    const c = document.createElement("canvas");
+    c.width = w2; c.height = h2;
+    const x = c.getContext("2d");
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+    x.drawImage(canvas, 0, 0, w2, h2);
+    return c;
+  }
+
+  // O OCR às vezes troca 0↔O, 1↔I/l, 5↔S, 8↔B, 6↔G, 2↔Z. Corrige e confirma com o dígito de controlo.
+  function nifTolerante(l) {
+    const re = /(?:^|[^0-9A-Za-zÀ-ÿ])((?:[0-9OoIl|][ .\-]?){8}[0-9OoIl|])(?![0-9A-Za-zÀ-ÿ])/g;
+    const out = [];
+    let m;
+    while ((m = re.exec(l))) {
+      const bruto = m[1].replace(/[ .\-]/g, "");
+      if ((bruto.match(/\d/g) || []).length < 6) continue;   // precisa de ser quase todo algarismos
+      const n = bruto.replace(/[Oo]/g, "0").replace(/[Il|]/g, "1");
+      if (nifValido(n)) out.push(n);
+    }
+    return out;
+  }
+
   function nifsNoTexto(texto, nifFirma) {
     const linhas = texto.split(/\n/);
     const achados = [];
@@ -124,15 +158,22 @@
       if (/\b(cliente|adquirente|comprador|destinatário|consumidor|exmo)\b/i.test(l)) cliente = true;
       if (/\b(emitente|fornecedor|vendedor)\b/i.test(l)) cliente = false;
       if (cliente || i >= 18) return;
+      const chave = /\bN\s?\.?\s?[IP1l]\s?\.?\s?[FPCÇ1]|contrib|identifica[çc][ãa]o\s*fiscal|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
       // 9 dígitos, aceitando espaços ou pontos entre eles (ex.: 500 123 458)
       const re = /(?:^|[^\d])((?:\d[ .]?){8}\d)(?!\d)/g;
       let m;
       while ((m = re.exec(l))) {
         const n = m[1].replace(/[ .]/g, "");
         if (!nifValido(n) || n === nifFirma || n === CONSUMIDOR_FINAL) continue;
-        const chave = /\bN\s?\.?\s?[IP1l]\s?\.?\s?[FPCÇ1]|contrib|identifica[çc][ãa]o\s*fiscal|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
         if (!chave && (i > 7 || /tel|fax|contacto|móvel/i.test(l))) continue;
         achados.push({ nif: n, linha: i, chave });
+      }
+      // segunda tentativa: letras parecidas com algarismos (só onde faria sentido haver NIF)
+      if (chave || i <= 8) {
+        for (const n of nifTolerante(l)) {
+          if (n === nifFirma || n === CONSUMIDOR_FINAL) continue;
+          achados.push({ nif: n, linha: i, chave: chave || achados.some((a) => a.nif === n) });
+        }
       }
     });
     // o emitente costuma estar no topo; dá prioridade às linhas com "NIF"/"Contribuinte"
@@ -179,14 +220,15 @@
   async function procurarNifOCR(blob, nifFirma) {
     const w = await ocr();
     const { canvas } = await imagemDe(blob, 2000);
+    const grande = ampliarParaOCR(canvas, 1500);
     // só a metade de cima (onde está o emitente) — mais rápido
     const topo = document.createElement("canvas");
-    topo.width = canvas.width; topo.height = Math.round(canvas.height * 0.5);
-    topo.getContext("2d").drawImage(canvas, 0, 0);
+    topo.width = grande.width; topo.height = Math.round(grande.height * 0.5);
+    topo.getContext("2d").drawImage(grande, 0, 0);
     let { data } = await w.recognize(topo);
     let nifs = nifsNoTexto(data.text, nifFirma);
     if (!nifs.length) {
-      ({ data } = await w.recognize(canvas));
+      ({ data } = await w.recognize(grande));
       nifs = nifsNoTexto(data.text, nifFirma);
     }
     const t = data.text;

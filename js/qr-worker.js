@@ -1,7 +1,7 @@
 /* Leitura do código QR (jsQR) fora do ecrã, para a app não ficar parada enquanto procura. */
 /* global jsQR */
 importScripts("../vendor/jsQR.js");
-const PT = /(^|\*)A:\d{9}/;
+const PT = /(^|\*)A:\s*(?:\d[ .]?){8}\d/i;
 self.onmessage = (e) => {
   const { id, largura, altura, dados } = e.data;
   let texto = null;
@@ -33,10 +33,33 @@ self.onmessage = (e) => {
       }
       return procurar(o, w2, h2, false);
     };
-    // imagem inteira; metades; metade da resolução; e, em último caso, QR invertido
+    // ampliar (interpolação bilinear): QRs muito pequenos (poucos pixels por módulo)
+    // ficam legíveis para o jsQR
+    const ampliada = (fator) => {
+      const w2 = Math.round(largura * fator), h2 = Math.round(altura * fator);
+      if (w2 * h2 > 16e6) return null;
+      const o = new Uint8ClampedArray(w2 * h2 * 4);
+      for (let y = 0; y < h2; y++) {
+        const fy = Math.min(altura - 1.001, y / fator), y0 = fy | 0, wy = fy - y0;
+        const r0 = y0 * largura * 4, r1 = r0 + largura * 4;
+        let j = y * w2 * 4;
+        for (let x = 0; x < w2; x++, j += 4) {
+          const fx = Math.min(largura - 1.001, x / fator), x0 = fx | 0, wx = fx - x0;
+          const a = x0 * 4, b = a + 4;
+          const w00 = (1 - wx) * (1 - wy), w10 = wx * (1 - wy), w01 = (1 - wx) * wy, w11 = wx * wy;
+          o[j] = (d[r0 + a] * w00 + d[r0 + b] * w10 + d[r1 + a] * w01 + d[r1 + b] * w11) | 0;
+          o[j + 1] = (d[r0 + a + 1] * w00 + d[r0 + b + 1] * w10 + d[r1 + a + 1] * w01 + d[r1 + b + 1] * w11) | 0;
+          o[j + 2] = (d[r0 + a + 2] * w00 + d[r0 + b + 2] * w10 + d[r1 + a + 2] * w01 + d[r1 + b + 2] * w11) | 0;
+          o[j + 3] = 255;
+        }
+      }
+      return procurar(o, w2, h2, false);
+    };
+    // imagem inteira; metades; metade da resolução; QR invertido; ampliada (QR muito pequeno)
     texto = tentar(0, 1) || tentar(0.45, 1) || tentar(0, 0.55) ||
       metade(0, 1) || metade(0.45, 1) || metade(0, 0.55) ||
-      tentar(0, 1, true);
+      tentar(0, 1, true) ||
+      (Math.max(largura, altura) <= 1600 ? ampliada(1.8) : null);
   } catch (err) { texto = null; }
   postMessage({ id, texto });
 };
