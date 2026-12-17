@@ -8,7 +8,7 @@
   // ---- Afinações ----
   const LADO_DETECAO = 480;        // tamanho da imagem analisada ao vivo
   const LADO_CAPTURA = 2560;       // tamanho máximo da foto trabalhada (chega para 1600 px de largura final, com o QR nítido)
-  const INTERVALO_MS = 75;        // pausa entre análises ao vivo
+  const INTERVALO_MS = 30;        // pausa entre análises ao vivo
   const MOVIMENTO_MAX = 0.02;      // quanto os cantos podem mexer (fração da foto)
   const VERDE_APOS_MS = 170;       // parado durante… fica verde
   const AUTO_APOS_MS = 340;       // parado durante… tira a foto

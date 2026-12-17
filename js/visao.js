@@ -45,15 +45,18 @@
   }
 
   // Desenha uma fonte (vídeo, imagem, canvas) numa tela com o lado maior <= maxLado
+  // (a tela é reaproveitada de frame para frame)
+  let telaTrabalho = null;
   function obterImagem(fonte, maxLado) {
     const w = fonte.videoWidth || fonte.naturalWidth || fonte.width;
     const h = fonte.videoHeight || fonte.naturalHeight || fonte.height;
     const f = Math.min(1, maxLado / Math.max(w, h));
-    const cv = document.createElement("canvas");
-    cv.width = Math.round(w * f); cv.height = Math.round(h * f);
-    const cx = cv.getContext("2d", { willReadFrequently: true });
-    cx.drawImage(fonte, 0, 0, cv.width, cv.height);
-    return cx.getImageData(0, 0, cv.width, cv.height);
+    const lw = Math.round(w * f), lh = Math.round(h * f);
+    if (!telaTrabalho) telaTrabalho = document.createElement("canvas");
+    if (telaTrabalho.width !== lw || telaTrabalho.height !== lh) { telaTrabalho.width = lw; telaTrabalho.height = lh; }
+    const cx = telaTrabalho.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(fonte, 0, 0, lw, lh);
+    return cx.getImageData(0, 0, lw, lh);
   }
 
   function copia(img) { return new ImageData(new Uint8ClampedArray(img.data), img.width, img.height); }

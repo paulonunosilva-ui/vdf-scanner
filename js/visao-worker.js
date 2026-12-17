@@ -135,9 +135,10 @@ function detetar(imagem, opcoes) {
   const lista = [];
   const k3 = cv.Mat.ones(3, 3, cv.CV_8U);
   const k5 = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+  const ctx = { lista, gray, W, H, opcoes, mb: 0.015 * Math.max(W, H) };
 
   // A) Arestas (Canny) — bom com mesa de cor diferente do papel
-  for (const [t1, t2] of [[30, 90], [12, 40]]) {
+  const arestas = (t1, t2) => {
     const ed = new cv.Mat();
     cv.Canny(blur, ed, t1, t2);
     cv.dilate(ed, ed, k3, new cv.Point(-1, -1), 2);
@@ -148,42 +149,37 @@ function detetar(imagem, opcoes) {
     cv.erode(ed, ed, k3);
     candidatos(ed, W, H, lista, "zonas" + t1);
     ed.delete();
-  }
+  };
   // B) Papel mais claro do que a mesa (Otsu) — bom em mesa escura e para talões
-  const th = new cv.Mat();
-  cv.threshold(blur, th, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
-  cv.morphologyEx(th, th, cv.MORPH_OPEN, k5);
-  cv.morphologyEx(th, th, cv.MORPH_CLOSE, k5, new cv.Point(-1, -1), 2);
-  candidatos(th, W, H, lista, "claro");
+  const claro = () => {
+    const th = new cv.Mat();
+    cv.threshold(blur, th, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+    cv.morphologyEx(th, th, cv.MORPH_OPEN, k5);
+    cv.morphologyEx(th, th, cv.MORPH_CLOSE, k5, new cv.Point(-1, -1), 2);
+    candidatos(th, W, H, lista, "claro");
+    th.delete();
+  };
   // C) Claridade local: papel branco sobre mesa clara (compara com a vizinhança)
-  const ad = new cv.Mat();
-  cv.adaptiveThreshold(blur, ad, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY, (Math.round(Math.min(W, H) / 6) | 1), -4);
-  cv.morphologyEx(ad, ad, cv.MORPH_CLOSE, k5, new cv.Point(-1, -1), 3);
-  cv.morphologyEx(ad, ad, cv.MORPH_OPEN, k5, new cv.Point(-1, -1), 2);
-  candidatos(ad, W, H, lista, "local");
-  th.delete(); ad.delete(); k3.delete(); k5.delete();
+  const local = () => {
+    const ad = new cv.Mat();
+    cv.adaptiveThreshold(blur, ad, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY, (Math.round(Math.min(W, H) / 6) | 1), -4);
+    cv.morphologyEx(ad, ad, cv.MORPH_CLOSE, k5, new cv.Point(-1, -1), 3);
+    cv.morphologyEx(ad, ad, cv.MORPH_OPEN, k5, new cv.Point(-1, -1), 2);
+    candidatos(ad, W, H, lista, "local");
+    ad.delete();
+  };
 
-  // Escolher o melhor: grande, bem preenchido, mais claro por dentro do que à volta
-  const mb = 0.015 * Math.max(W, H);
+  // Etapas por ordem de custo: mal apareça um bom candidato (folha grande, bem
+  // preenchida e com contraste) as seguintes não correm. Sem folha à vista,
+  // correm todas, como antes.
   let melhor = null;
-  for (const c of lista) {
-    if (c.preenche < 0.8) continue;
-    // lados da foto em que o quadrilátero encosta
-    const enc = { e: 0, d: 0, c: 0, b: 0 };
-    c.q.forEach((p) => { if (p.x < mb) enc.e = 1; if (p.x > W - mb) enc.d = 1; if (p.y < mb) enc.c = 1; if (p.y > H - mb) enc.b = 1; });
-    const nEnc = enc.e + enc.d + enc.c + enc.b;
-    // a própria foto inteira não é papel
-    if (nEnc >= 3 || c.area > 0.93) continue;
-    // fora do modo "talão por partes", o papel tem de caber todo na foto
-    if (!opcoes.partes && nEnc >= 2) continue;
-    if (opcoes.partes && (enc.e || enc.d)) continue;
-    const contraste = contrasteInterior(gray, c.q);
-    c.contraste = contraste;
-    if (contraste < 4) continue;
-    c.pontos = c.area * Math.pow(c.preenche, 4) * Math.min(1, contraste / 12);
-    if (!melhor || c.pontos > melhor.pontos) melhor = c;
+  for (const etapa of [() => arestas(30, 90), claro, () => arestas(12, 40), local]) {
+    etapa();
+    const m = escolher(ctx);
+    if (m && m.area >= 0.12 && m.preenche >= 0.9 && m.contraste >= 8) { melhor = m; break; }
   }
-  src.delete(); gray.delete(); blur.delete();
+  if (!melhor) melhor = escolher(ctx);
+  src.delete(); gray.delete(); blur.delete(); k3.delete(); k5.delete();
   const depurar = opcoes.depurar ? lista.map((c) => ({ o: c.origem, a: +c.area.toFixed(3), p: +c.preenche.toFixed(2), ct: c.contraste && +c.contraste.toFixed(1), q: c.q.map((v) => [Math.round(v.x), Math.round(v.y)]) })) : undefined;
 
   if (!melhor) return { cantos: null, brilho, largura: W, altura: H, depurar };
@@ -196,20 +192,50 @@ function detetar(imagem, opcoes) {
   };
 }
 
+// Escolhe o melhor candidato: grande, bem preenchido, mais claro por dentro do que à volta
+function escolher(ctx) {
+  const { lista, gray, W, H, opcoes, mb } = ctx;
+  let melhor = null;
+  for (const c of lista) {
+    if (c.preenche < 0.8) continue;
+    // lados da foto em que o quadrilátero encosta
+    const enc = { e: 0, d: 0, c: 0, b: 0 };
+    c.q.forEach((p) => { if (p.x < mb) enc.e = 1; if (p.x > W - mb) enc.d = 1; if (p.y < mb) enc.c = 1; if (p.y > H - mb) enc.b = 1; });
+    const nEnc = enc.e + enc.d + enc.c + enc.b;
+    // a própria foto inteira não é papel
+    if (nEnc >= 3 || c.area > 0.93) continue;
+    // fora do modo "talão por partes", o papel tem de caber todo na foto
+    if (!opcoes.partes && nEnc >= 2) continue;
+    if (opcoes.partes && (enc.e || enc.d)) continue;
+    if (c.contraste == null) c.contraste = contrasteInterior(gray, c.q);
+    if (c.contraste < 4) continue;
+    c.pontos = c.area * Math.pow(c.preenche, 4) * Math.min(1, c.contraste / 12);
+    if (!melhor || c.pontos > melhor.pontos) melhor = c;
+  }
+  return melhor;
+}
+
 function contrasteInterior(gray, q) {
-  // média dentro do quadrilátero menos a média numa faixa exterior
-  const W = gray.cols, H = gray.rows;
-  const mask = cv.Mat.zeros(H, W, cv.CV_8U);
-  const pts = cv.matFromArray(4, 1, cv.CV_32SC2, q.flatMap((p) => [Math.round(p.x), Math.round(p.y)]));
+  // média dentro do quadrilátero menos a média numa faixa exterior.
+  // Só se olha para a zona à volta do quadrilátero (dá o mesmo valor e é muito mais rápido).
+  const W = gray.cols, H = gray.rows, m = 16;   // 15 = kernel da dilatação + 1 de folga
+  const xs = q.map((p) => p.x), ys = q.map((p) => p.y);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs)) - m), y0 = Math.max(0, Math.floor(Math.min(...ys)) - m);
+  const x1 = Math.min(W, Math.ceil(Math.max(...xs)) + m), y1 = Math.min(H, Math.ceil(Math.max(...ys)) + m);
+  const w = x1 - x0, h = y1 - y0;
+  if (w < 8 || h < 8) return 0;
+  const roi = gray.roi(new cv.Rect(x0, y0, w, h));
+  const mask = cv.Mat.zeros(h, w, cv.CV_8U);
+  const pts = cv.matFromArray(4, 1, cv.CV_32SC2, q.flatMap((p) => [Math.round(p.x) - x0, Math.round(p.y) - y0]));
   const mv = new cv.MatVector(); mv.push_back(pts);
   cv.fillPoly(mask, mv, new cv.Scalar(255));
   const fora = new cv.Mat();
   const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(15, 15));
   cv.dilate(mask, fora, k);
   cv.subtract(fora, mask, fora);
-  const dentro = cv.mean(gray, mask)[0];
-  const exterior = cv.countNonZero(fora) > 50 ? cv.mean(gray, fora)[0] : 0;
-  mask.delete(); pts.delete(); mv.delete(); fora.delete(); k.delete();
+  const dentro = cv.mean(roi, mask)[0];
+  const exterior = cv.countNonZero(fora) > 50 ? cv.mean(roi, fora)[0] : 0;
+  mask.delete(); pts.delete(); mv.delete(); fora.delete(); k.delete(); roi.delete();
   return dentro - exterior;
 }
 
