@@ -129,7 +129,7 @@
       while ((m = re.exec(l))) {
         const n = m[1].replace(/[ .]/g, "");
         if (!nifValido(n) || n === nifFirma || n === CONSUMIDOR_FINAL) continue;
-        const chave = /\bN\s?\.?\s?[IP]\s?\.?\s?[FPC]|contribuinte|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
+        const chave = /\bN\s?\.?\s?[IP1l]\s?\.?\s?[FPCÇ1]|contrib|identifica[çc][ãa]o\s*fiscal|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
         if (!chave && (i > 7 || /tel|fax|contacto|móvel/i.test(l))) continue;
         achados.push({ nif: n, linha: i, chave });
       }
