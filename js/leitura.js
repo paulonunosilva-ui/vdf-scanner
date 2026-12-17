@@ -48,7 +48,8 @@
   }
 
   async function procurarQR(blob) {
-    const { canvas, dados } = await imagemDe(blob);
+    // 2200 px chega e sobra para o QR (fazê-lo a 4000 px só gasta memória e tempo no telemóvel)
+    const { canvas, dados } = await imagemDe(blob, 2200);
     // 1) Leitor do próprio telemóvel (Android/Chrome), rápido
     if ("BarcodeDetector" in window) {
       try {
