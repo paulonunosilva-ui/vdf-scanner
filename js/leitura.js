@@ -129,7 +129,7 @@
       while ((m = re.exec(l))) {
         const n = m[1].replace(/[ .]/g, "");
         if (!nifValido(n) || n === nifFirma || n === CONSUMIDOR_FINAL) continue;
-        const chave = /N\.?\s?I\.?\s?F|NIPC|contribuinte|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
+        const chave = /\bN\s?\.?\s?[IP]\s?\.?\s?[FPC]|contribuinte|emitente|fornecedor|VAT|PT\s*\d/i.test(l);
         if (!chave && (i > 7 || /tel|fax|contacto|móvel/i.test(l))) continue;
         achados.push({ nif: n, linha: i, chave });
       }
@@ -141,20 +141,24 @@
 
   // Nome do emitente: costuma estar nas primeiras linhas, muitas vezes com "Lda", "S.A.", "Unipessoal"…
   const SOCIEDADE = /\b(L\.?\s?da|Lda|S\.\s?A\.?|SA|Unipessoal|SGPS|ACE|CRL|E\.?\s?I\.?\s?R\.?\s?L|ENI)\b\.?/i;
-  const NAO_NOME = /fatura|factura|recibo|original|duplicado|cópia|copia|n\.?\s?i\.?\s?f|nipc|contribuinte|morada|telef|tel\.|e-?mail|www\.|http|data|página|pagina|cliente|capital social|conservat|matr[ií]cula|^\s*rua\b|^\s*av\.?\b|\d{4}-\d{3}/i;
+  const NAO_NOME = /fatura|factura|recibo|original|duplicado|cópia|copia|n\.?\s?i\.?\s?f|n\.?\s?p\.?\s?c|nipc|contribuinte|morada|telef|tel\.|e-?mail|www\.|http|data|página|pagina|cliente|capital social|conservat|matr[ií]cula|^\s*rua\b|^\s*av\.?\b|\d{4}-\d{3}/i;
+  // Linhas que são morada (nunca são o nome do emitente)
+  const MORADA = /^\s*(rua|av\.?|avenida|urb\.?|urbanização|travessa|largo|praça|praca|estrada|alameda|quinta|bairro|rotunda|calçada|calcada|beco|praceta|caminho|parque|edif[ií]cio)\b|\b\d{4}-\d{3}\b/i;
   function nomeNoTexto(texto, nif) {
     const linhas = String(texto || "").split(/\b(?:cliente|adquirente|comprador|destinatário)\b/i)[0].split(/\n/).map((l) => l.replace(/[|_~=*#]+/g, " ").replace(/\s+/g, " ").trim()).filter((l) => l.length >= 3);
     const limpa = (l) => l.replace(/^[^A-Za-zÀ-ÿ0-9&]+|[^A-Za-zÀ-ÿ0-9.)]+$/g, "").slice(0, 70);
     const letras = (l) => (l.match(/[A-Za-zÀ-ÿ]/g) || []).length;
-    // 1) linha com forma de sociedade (Lda, S.A., …) nas primeiras 15 linhas
-    for (const l of linhas.slice(0, 15)) if (SOCIEDADE.test(l) && !NAO_NOME.test(l.replace(SOCIEDADE, "")) && letras(l) >= 4) return limpa(l);
-    // 2) linha logo acima da que tem o NIF do emitente
-    if (nif) {
-      const i = linhas.findIndex((l) => l.replace(/[ .]/g, "").includes(nif));
-      for (let j = i - 1; j >= 0 && j >= i - 3; j--) if (letras(linhas[j]) >= 4 && !NAO_NOME.test(linhas[j])) return limpa(linhas[j]);
+    // linha do NIF do emitente: o nome dele está no topo, acima dela (o do cliente vem depois)
+    const iNif = nif ? linhas.findIndex((l) => l.replace(/[ .]/g, "").includes(nif)) : -1;
+    const topo = iNif >= 0 ? linhas.slice(0, iNif) : linhas.slice(0, 15);
+    // 1) linha com forma de sociedade (Lda, S.A., …) nas primeiras 15 linhas do topo
+    for (const l of topo.slice(0, 15)) if (SOCIEDADE.test(l) && !NAO_NOME.test(l.replace(SOCIEDADE, "")) && letras(l) >= 4) return limpa(l);
+    // 2) linha logo acima da que tem o NIF do emitente, saltando moradas
+    if (iNif >= 0) {
+      for (let j = iNif - 1; j >= 0 && j >= iNif - 5; j--) if (letras(linhas[j]) >= 4 && !NAO_NOME.test(linhas[j]) && !MORADA.test(linhas[j])) return limpa(linhas[j]);
     }
     // 3) primeira linha com texto a sério
-    for (const l of linhas.slice(0, 6)) if (letras(l) >= 5 && letras(l) / l.length > 0.6 && !NAO_NOME.test(l)) return limpa(l);
+    for (const l of linhas.slice(0, 6)) if (letras(l) >= 5 && letras(l) / l.length > 0.6 && !NAO_NOME.test(l) && !MORADA.test(l)) return limpa(l);
     return null;
   }
 
